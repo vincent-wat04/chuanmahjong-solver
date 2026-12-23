@@ -1,4 +1,12 @@
-from chuanmahjong.hand import effective_tiles, is_win, shanten
+import random
+
+from chuanmahjong.hand import (
+    _standard_shanten,
+    _standard_shanten_reference,
+    effective_tiles,
+    is_win,
+    shanten,
+)
 from chuanmahjong.tiles import format_tiles, parse_tile, parse_tiles, to_counts
 
 
@@ -30,6 +38,21 @@ def test_sichuan_seven_pairs_quad_counts_as_two_pairs():
 def test_dingque_blocks_win():
     hand = parse_tiles("123m123p123s789s11m")
     assert not is_win(hand, dingque="p")
+
+
+def test_cached_suit_distance_matches_reference_search():
+    random_source = random.Random(42)
+    for _ in range(500):
+        tile_total = random_source.choice([2, 5, 8, 11, 13, 14])
+        counts = [0] * 27
+        while sum(counts) < tile_total:
+            tile = random_source.randrange(27)
+            if counts[tile] < 4:
+                counts[tile] += 1
+        open_melds = max(0, (14 - tile_total) // 3) if tile_total in {2, 5, 8, 11, 14} else 0
+        assert _standard_shanten(tuple(counts), open_melds) == _standard_shanten_reference(
+            tuple(counts), open_melds
+        )
 
 
 def test_open_hand_win():

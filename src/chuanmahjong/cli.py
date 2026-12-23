@@ -6,7 +6,6 @@ import shlex
 import sys
 from pathlib import Path
 
-from .rules import SEATS
 from .session import GameSession
 from .strategy import StrategyEngine, format_recommendations
 from .tiles import SUIT_NAMES, format_tile, format_tiles, parse_tile, parse_tiles
@@ -25,7 +24,7 @@ SEAT_ALIASES = {
 
 HELP = """
 命令：
-  new [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
+  new [players=3|4] [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
       新开一局。牌可写成 123m456p789s，也可逐张输入。
   dingque 玩家 m|p|s
   draw 玩家 牌|? [insert=g5]
@@ -41,7 +40,7 @@ HELP = """
   save 路径 / load 路径
   help / quit
 
-玩家：self/我、right/下家、opposite/对家、left/上家
+玩家：self/我、right/下家、left/上家；四人模式另有 opposite/对家
 牌：m=万，p=筒，s=条，例如 5m、8p、3s。
 """.strip()
 
@@ -68,10 +67,10 @@ def _options(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
 def _show_state(session: GameSession) -> str:
     state = session.state
     lines = [
-        f"庄家：{state.dealer}  牌墙：{state.wall_remaining}  已胡：{', '.join(state.winners) or '无'}",
+        f"人数：{state.player_count}  庄家：{state.dealer}  牌墙：{state.wall_remaining}  已胡：{', '.join(state.winners) or '无'}",
         f"己方手牌（{len(state.own.hand or [])}）：{format_tiles(state.own.hand or [])}",
     ]
-    for seat in SEATS:
+    for seat in state.seats:
         player = state.players[seat]
         dingque = SUIT_NAMES.get(player.dingque, "未定")
         melds = " ".join(f"{meld.kind}:{format_tile(meld.tile)}" for meld in player.melds) or "无"
@@ -108,6 +107,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         if not positional:
             raise ValueError("new 需要输入己方手牌")
         hand = parse_tiles("".join(positional))
+        player_count = int(options.get("players", "4"))
         dealer = _seat(options.get("dealer", "self" if len(hand) == 14 else "right"))
         particles = int(options.get("particles", "1500"))
         max_particles = int(options.get("max_particles", str(min(12_000, particles * 4))))
@@ -115,6 +115,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         session = GameSession(
             hand,
             dealer,
+            player_count=player_count,
             particles=particles,
             max_particles=max_particles,
             seed=seed,
@@ -239,7 +240,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
 
 
 def main() -> None:
-    print("川麻 Solver 0.1。输入 help 查看命令。")
+    print("川麻 Solver 0.2。输入 help 查看命令。")
     session: GameSession | None = None
     while True:
         try:

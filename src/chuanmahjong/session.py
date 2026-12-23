@@ -17,17 +17,19 @@ class GameSession:
         own_hand: list[int],
         dealer: str = "self",
         *,
+        player_count: int = 4,
         particles: int = 1500,
         max_particles: int | None = None,
         seed: int = 0,
     ):
         self.initial_hand = own_hand.copy()
         self.dealer = dealer
+        self.player_count = player_count
         self.particle_count = particles
         self.max_particles = max_particles or min(12_000, particles * 4)
         self.seed = seed
         self.events: list[dict[str, Any]] = []
-        self.state = GameState.new(self.initial_hand, dealer)
+        self.state = GameState.new(self.initial_hand, dealer, player_count)
         self.inference = ParticleFilter(
             self.state,
             particles,
@@ -77,9 +79,10 @@ class GameSession:
 
     def save(self, path: str | Path) -> None:
         data = {
-            "version": 2,
+            "version": 3,
             "initial_hand": self.initial_hand,
             "dealer": self.dealer,
+            "player_count": self.player_count,
             "particles": self.particle_count,
             "max_particles": self.max_particles,
             "seed": self.seed,
@@ -93,6 +96,7 @@ class GameSession:
         session = cls(
             data["initial_hand"],
             data["dealer"],
+            player_count=data.get("player_count", 4),
             particles=data.get("particles", 1500),
             max_particles=data.get("max_particles"),
             seed=data.get("seed", 0),

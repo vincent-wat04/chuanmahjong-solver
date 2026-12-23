@@ -9,7 +9,17 @@ from typing import Any
 from .hand import is_win
 from .tiles import SUITS, format_tile, tile_suit, to_counts
 
-SEATS = ("self", "right", "opposite", "left")
+FOUR_PLAYER_SEATS = ("self", "right", "opposite", "left")
+THREE_PLAYER_SEATS = ("self", "right", "left")
+SEATS = FOUR_PLAYER_SEATS  # Backward-compatible four-player constant.
+
+
+def seats_for(player_count: int) -> tuple[str, ...]:
+    if player_count == 3:
+        return THREE_PLAYER_SEATS
+    if player_count == 4:
+        return FOUR_PLAYER_SEATS
+    raise ValueError("玩家人数必须是 3 或 4")
 
 
 @dataclass
@@ -50,6 +60,7 @@ class PlayerState:
 class GameState:
     players: dict[str, PlayerState]
     dealer: str
+    player_count: int = 4
     revealed_counts: list[int] = field(default_factory=lambda: [0] * 27)
     wall_remaining: int = 55
     last_discard: tuple[str, int] | None = None
@@ -58,16 +69,22 @@ class GameState:
     passed_hu: set[str] = field(default_factory=set)
 
     @classmethod
-    def new(cls, own_hand: list[int], dealer: str = "self") -> "GameState":
-        if dealer not in SEATS:
-            raise ValueError(f"庄家必须是：{', '.join(SEATS)}")
+    def new(
+        cls,
+        own_hand: list[int],
+        dealer: str = "self",
+        player_count: int = 4,
+    ) -> "GameState":
+        seats = seats_for(player_count)
+        if dealer not in seats:
+            raise ValueError(f"{player_count} 人模式的庄家必须是：{', '.join(seats)}")
         to_counts(own_hand)
         expected = 14 if dealer == "self" else 13
         if len(own_hand) != expected:
             raise ValueError(f"开局时己方应有 {expected} 张牌，实际为 {len(own_hand)} 张")
 
         players: dict[str, PlayerState] = {}
-        for seat in SEATS:
+        for seat in seats:
             count = 14 if seat == dealer else 13
             players[seat] = PlayerState(
                 seat=seat,
@@ -75,7 +92,16 @@ class GameState:
                 hand=sorted(own_hand) if seat == "self" else None,
             )
         dealt = sum(player.concealed_count for player in players.values())
-        return cls(players=players, dealer=dealer, wall_remaining=108 - dealt)
+        return cls(
+            players=players,
+            dealer=dealer,
+            player_count=player_count,
+            wall_remaining=108 - dealt,
+        )
+
+    @property
+    def seats(self) -> tuple[str, ...]:
+        return tuple(self.players)
 
     @property
     def own(self) -> PlayerState:
@@ -246,7 +272,7 @@ class GameState:
         player.active = False
         player.won = True
         self.winners.append(player.seat)
-        if len(self.winners) >= 3:
+        if len(self.winners) >= self.player_count - 1:
             for other in self.players.values():
                 other.active = False
 
@@ -263,6 +289,7 @@ class GameState:
 
     def summary(self) -> dict[str, Any]:
         return {
+            "player_count": self.player_count,
             "dealer": self.dealer,
             "wall_remaining": self.wall_remaining,
             "winners": self.winners.copy(),
