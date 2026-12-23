@@ -17,6 +17,7 @@
 
 ## 当前规则
 
+- 支持三人或四人开局；三人模式仍使用全部 108 张牌。
 - 108 张万、筒、条；不换三张，不允许吃。
 - 公开定缺，己方缺门未清时强制先打缺门。
 - 血战到底，支持一炮多响的风险计算。
@@ -41,7 +42,7 @@ PYTHONPATH=src python -m chuanmahjong
 
 ## 示例
 
-庄家是自己，所以初始输入 14 张：
+庄家是自己，所以初始输入 14 张。四人模式：
 
 ```text
 new dealer=self particles=1500 max_particles=6000 123456m258p34679s
@@ -49,6 +50,16 @@ dingque self p
 dingque right m
 dingque opposite s
 dingque left p
+ask limit=3 rollouts=80
+```
+
+三人模式使用 `self/right/left` 三个座位，开局发出 40 张牌，牌墙剩余 68 张；两人胡牌后血战结束：
+
+```text
+new players=3 dealer=self particles=1500 max_particles=6000 123456m258p34679s
+dingque self p
+dingque right m
+dingque left s
 ask limit=3 rollouts=80
 ```
 
@@ -111,7 +122,7 @@ CLI 显示的是重采样前的有效样本量、存活率以及重采样后的�
 
 ### 位置数据
 
-`draw ... insert=g5` 和 `discard ... slot=11` 已写入事件日志，但 0.1 版尚未把位置用于概率加权。需要先积累同一玩家的排序习惯，否则位置很容易制造虚假确定性。
+`draw ... insert=g5` 和 `discard ... slot=11` 已写入事件日志，但 0.2 版尚未把位置用于概率加权。需要先积累同一玩家的排序习惯，否则位置很容易制造虚假确定性。
 
 ### 当前搜索
 

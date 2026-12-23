@@ -8,11 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from .hand import is_win, steps_to_ready
-from .rules import GameState, SEATS
+from .rules import GameState
 from .scoring import recognize_patterns
 from .tiles import from_counts, tile_rank, tile_suit, to_counts
-
-OPPONENTS = tuple(seat for seat in SEATS if seat != "self")
 
 
 class InferenceDegenerated(RuntimeError):
@@ -33,8 +31,11 @@ class Particle:
         )
 
     def signature(self) -> tuple[tuple[int, ...], ...]:
-        # The wall is implied by the three hands and known tile totals.
-        return tuple(tuple(sorted(self.hands[seat])) for seat in OPPONENTS)
+        # The wall is implied by opponent hands and known tile totals.
+        return tuple(
+            tuple(sorted(self.hands[seat]))
+            for seat in sorted(self.hands)
+        )
 
 
 @dataclass
@@ -67,6 +68,7 @@ class ParticleFilter:
         self.size = size
         self.random = random.Random(seed)
         self.particles: list[Particle] = []
+        self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
         self._observation_hits: int | None = None
         self.last_diagnostics = InferenceDiagnostics()
@@ -80,8 +82,9 @@ class ParticleFilter:
         event: dict[str, Any] | None = None,
     ) -> None:
         """Sample from current hard information, optionally conditioning a new event."""
+        self.opponents = tuple(seat for seat in state.seats if seat != "self")
         pool = from_counts(state.unknown_counts())
-        required = sum(state.players[seat].concealed_count for seat in OPPONENTS)
+        required = sum(state.players[seat].concealed_count for seat in self.opponents)
         if required + state.wall_remaining != len(pool):
             raise ValueError(
                 "未知牌数量不守恒："
@@ -89,7 +92,7 @@ class ParticleFilter:
             )
         target = max(100, min(self.max_size, target_size or self.base_size))
         forbidden: dict[str, str] = {}
-        if event and event.get("type") == "discard" and event.get("player") in OPPONENTS:
+        if event and event.get("type") == "discard" and event.get("player") in self.opponents:
             seat = event["player"]
             dingque = state.players[seat].dingque
             if dingque and tile_suit(event["tile"]) != dingque:
@@ -101,8 +104,8 @@ class ParticleFilter:
         for _ in range(target):
             remaining = pool.copy()
             hands: dict[str, list[int]] = {}
-            constrained = [seat for seat in OPPONENTS if seat in forbidden]
-            unconstrained = [seat for seat in OPPONENTS if seat not in forbidden]
+            constrained = [seat for seat in self.opponents if seat in forbidden]
+            unconstrained = [seat for seat in self.opponents if seat not in forbidden]
             for seat in constrained + unconstrained:
                 count = state.players[seat].concealed_count
                 if seat in forbidden:
@@ -478,11 +481,11 @@ class ParticleFilter:
         return max(self.base_size, min(self.max_size, int(target)))
 
     def _posterior_profile(self) -> dict[str, list[float]]:
-        profile = {location: [0.0] * 27 for location in (*OPPONENTS, "wall")}
+        profile = {location: [0.0] * 27 for location in (*self.opponents, "wall")}
         for particle in self.particles:
             if particle.weight <= 0:
                 continue
-            for seat in OPPONENTS:
+            for seat in self.opponents:
                 for tile in particle.hands[seat]:
                     profile[seat][tile] += particle.weight
             for tile in particle.wall:
@@ -531,7 +534,7 @@ class ParticleFilter:
         *,
         steps: int,
     ) -> None:
-        locations = (*OPPONENTS, "wall")
+        locations = (*self.opponents, "wall")
         for _ in range(steps):
             first, second = self.random.sample(locations, 2)
             first_tiles = particle.wall if first == "wall" else particle.hands[first]
@@ -583,7 +586,11 @@ class ParticleFilter:
         event: dict[str, Any],
         state: GameState,
     ) -> bool:
-        if event.get("type") != "discard" or event.get("player") not in OPPONENTS:
+        if (
+            event.get("type") != "discard"
+            or event.get("player") == "self"
+            or event.get("player") not in state.players
+        ):
             return True
         seat = event["player"]
         dingque = state.players[seat].dingque
@@ -608,7 +615,7 @@ class ParticleFilter:
         return {amount: probability for amount, probability in distribution.items() if probability > 1e-9}
 
     def discard_risk(self, tile: int, state: GameState) -> dict[str, Any]:
-        per_player = {seat: 0.0 for seat in OPPONENTS}
+        per_player = {seat: 0.0 for seat in self.opponents}
         any_win = 0.0
         expected_winners = 0.0
         call_risk = 0.0
@@ -617,7 +624,7 @@ class ParticleFilter:
         for particle in self.particles:
             winners = 0
             callers = 0
-            for seat in OPPONENTS:
+            for seat in self.opponents:
                 player = state.players[seat]
                 if not player.active:
                     continue
