@@ -38,6 +38,8 @@ class BenchmarkReport:
     bayesian_self_win_rate: float
     efficiency_first_win_rate: float
     bayesian_first_win_rate: float
+    efficiency_deal_ins_per_game: float
+    bayesian_deal_ins_per_game: float
 
 
 def _opponents(seed: int):
@@ -64,6 +66,8 @@ def run_benchmark(
     bayesian_wins = 0
     efficiency_first = 0
     bayesian_first = 0
+    efficiency_deal_ins = 0
+    bayesian_deal_ins = 0
 
     for index in range(games):
         game_seed = seed + index
@@ -127,6 +131,8 @@ def run_benchmark(
         bayesian_wins += int("self" in bayesian_result.winners)
         efficiency_first += int(bool(efficiency_result.winners) and efficiency_result.winners[0] == "self")
         bayesian_first += int(bool(bayesian_result.winners) and bayesian_result.winners[0] == "self")
+        efficiency_deal_ins += dict(efficiency_result.deal_ins).get("self", 0)
+        bayesian_deal_ins += dict(bayesian_result.deal_ins).get("self", 0)
 
     def mean(values):
         return sum(values) / len(values) if values else 0.0
@@ -149,6 +155,8 @@ def run_benchmark(
         bayesian_self_win_rate=bayesian_wins / games,
         efficiency_first_win_rate=efficiency_first / games,
         bayesian_first_win_rate=bayesian_first / games,
+        efficiency_deal_ins_per_game=efficiency_deal_ins / games,
+        bayesian_deal_ins_per_game=bayesian_deal_ins / games,
     )
 
 

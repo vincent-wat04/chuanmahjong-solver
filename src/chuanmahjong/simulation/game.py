@@ -40,6 +40,8 @@ class GameSimulator:
         self.wall: list[int] = []
         self.state: GameState
         self.trace = GameTrace(observer=observer)
+        self.deal_ins: Counter[str] = Counter()
+        self.self_draw_winners: list[str] = []
 
     def play(self) -> GameResult:
         self._deal()
@@ -86,6 +88,8 @@ class GameSimulator:
             wall_remaining=len(self.wall),
             events=len(self.trace.observed),
             trace=self.trace,
+            deal_ins=tuple(sorted(self.deal_ins.items())),
+            self_draw_winners=tuple(self.self_draw_winners),
         )
 
     def _deal(self) -> None:
@@ -97,6 +101,8 @@ class GameSimulator:
             self.hands[seat] = sorted(deck[-count:])
             del deck[-count:]
         self.wall = deck
+        self.deal_ins = Counter()
+        self.self_draw_winners = []
         self.state = GameState.new(
             self.hands["self"].copy(),
             dealer=self.dealer,
@@ -187,6 +193,7 @@ class GameSimulator:
         if not self.agents[seat].choose_self_hu(self._view(seat, ("hu", "pass"))):
             return False
         self._record({"type": "hu", "player": seat})
+        self.self_draw_winners.append(seat)
         return True
 
     def _handle_concealed_gangs(self, seat: str) -> bool:
@@ -233,6 +240,7 @@ class GameSimulator:
                 winners.append(seat)
 
         if winners:
+            self.deal_ins[source] += len(winners)
             for winner in winners:
                 self._record({"type": "hu", "player": winner, "tile": tile})
             if self._unfinished_players() <= 1:
