@@ -1,4 +1,10 @@
-from chuanmahjong.simulation import GameSimulator, RandomLegalAgent
+from chuanmahjong.simulation import (
+    EfficiencyAgent,
+    GameSimulator,
+    LookaheadAgent,
+    RandomLegalAgent,
+    RouteMixtureAgent,
+)
 
 
 def agents(player_count: int):
@@ -47,3 +53,38 @@ def test_observed_trace_hides_opponent_draws_but_truth_keeps_hands():
     assert opponent_draws
     assert all(event.event["tile"] is None for event in opponent_draws)
     assert len(result.trace.truth) == len(result.trace.observed)
+
+
+def test_intelligent_agents_complete_game_with_ground_truth_routes():
+    smart_agents = {
+        "self": EfficiencyAgent(seed=1),
+        "right": RouteMixtureAgent(seed=2),
+        "left": LookaheadAgent(seed=3, samples=8),
+    }
+    result = GameSimulator(smart_agents, player_count=3, seed=30).play()
+    assert len(result.winners) <= 2
+    assert result.trace.truth
+    route_labels = {
+        frame.strategies["right"]
+        for frame in result.trace.truth
+    }
+    assert route_labels <= set(RouteMixtureAgent.ROUTES)
+    assert route_labels
+
+
+def test_route_agent_is_reproducible_for_same_seed_and_deal():
+    def build_agents():
+        return {
+            "self": RouteMixtureAgent(seed=11),
+            "right": RouteMixtureAgent(seed=12),
+            "left": RouteMixtureAgent(seed=13),
+        }
+
+    first = GameSimulator(build_agents(), player_count=3, seed=31).play()
+    second = GameSimulator(build_agents(), player_count=3, seed=31).play()
+    assert [event.event for event in first.trace.observed] == [
+        event.event for event in second.trace.observed
+    ]
+    assert [frame.strategies for frame in first.trace.truth] == [
+        frame.strategies for frame in second.trace.truth
+    ]

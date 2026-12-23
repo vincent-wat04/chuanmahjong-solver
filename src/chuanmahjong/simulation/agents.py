@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import random
+from collections import Counter
 
-from ..tiles import tile_suit
+from ..hand import effective_tiles, steps_to_ready
+from ..tiles import tile_suit, to_counts
 from .model import AgentView
 
 
@@ -74,3 +77,250 @@ class RandomLegalAgent(BaseAgent):
 
     def strategy_label(self) -> str:
         return "random"
+
+
+def _legal_discard_tiles(view: AgentView) -> list[int]:
+    return [
+        int(action.split(":", 1)[1])
+        for action in view.legal_actions
+        if action.startswith("discard:")
+    ]
+
+
+def _public_counts(view: AgentView) -> list[int]:
+    counts = [0] * 27
+    for player in view.players:
+        for tile in player.discards:
+            counts[tile] += 1
+        for kind, tile, source in player.melds:
+            disclosed_from_hand = {
+                "peng": 2 if source else 3,
+                "ming_gang": 3,
+                "an_gang": 4,
+                "add_gang": 3 if source else 4,
+            }[kind]
+            counts[tile] += disclosed_from_hand
+    return counts
+
+
+def _expected_wall_counts(view: AgentView) -> list[float]:
+    public = _public_counts(view)
+    own = to_counts(view.hand)
+    remaining = [max(0, 4 - public[tile] - own[tile]) for tile in range(27)]
+    unseen = sum(remaining)
+    if unseen <= 0:
+        return [0.0] * 27
+    return [count * view.wall_remaining / unseen for count in remaining]
+
+
+def _route_shape_score(hand: list[int], route: str, open_melds: int) -> float:
+    counts = to_counts(hand)
+    if route.startswith("pure_"):
+        suit = route[-1]
+        target = sum(tile_suit(tile) == suit for tile in hand)
+        off_suit = len(hand) - target
+        return 2.5 * target - 4.0 * off_suit
+    if route == "seven_pairs":
+        if open_melds:
+            return -100.0
+        pairs = sum(count // 2 for count in counts)
+        singles = sum(count % 2 for count in counts)
+        roots = sum(count // 4 for count in counts)
+        return 7.0 * pairs + 2.5 * roots - 0.6 * singles
+    if route == "all_pongs":
+        triplets = sum(count // 3 for count in counts)
+        pairs = sum(1 for count in counts if count >= 2)
+        return 8.0 * (triplets + open_melds) + 3.0 * pairs
+    return 0.0
+
+
+class EfficiencyAgent(BaseAgent):
+    """Deterministic whole-hand efficiency baseline independent of latent routes."""
+
+    def __init__(self, seed: int = 0, noise: float = 0.0):
+        self.random = random.Random(seed)
+        self.noise = noise
+
+    def choose_discard(self, view: AgentView) -> int:
+        legal = _legal_discard_tiles(view)
+        availability = _expected_wall_counts(view)
+        open_melds = len(view.own.melds)
+        ranked: list[tuple[float, int]] = []
+        for tile in legal:
+            reduced = list(view.hand)
+            reduced.remove(tile)
+            distance = steps_to_ready(reduced, open_melds)
+            useful = effective_tiles(
+                reduced,
+                open_melds,
+                availability,
+                dingque=view.own.dingque,
+            )
+            score = -100.0 * distance + 2.0 * sum(useful.values())
+            score += self.random.uniform(-self.noise, self.noise)
+            ranked.append((score, -tile))
+        return -max(ranked)[1]
+
+    def choose_response(
+        self,
+        view: AgentView,
+        tile: int,
+        source: str,
+        legal_actions: tuple[str, ...],
+    ) -> str:
+        if "hu" in legal_actions:
+            return "hu"
+        hand = list(view.hand)
+        open_melds = len(view.own.melds)
+        before = steps_to_ready(hand, open_melds)
+        if "gang" in legal_actions:
+            reduced = hand.copy()
+            for _ in range(3):
+                reduced.remove(tile)
+            if steps_to_ready(reduced, open_melds + 1) <= before:
+                return "gang"
+        if "peng" in legal_actions:
+            reduced = hand.copy()
+            for _ in range(2):
+                reduced.remove(tile)
+            if steps_to_ready(reduced, open_melds + 1) < before:
+                return "peng"
+        return "pass"
+
+    def choose_concealed_gang(self, view: AgentView, candidates: tuple[int, ...]) -> int | None:
+        return candidates[0] if candidates else None
+
+    def strategy_label(self) -> str:
+        return "efficiency"
+
+
+class RouteMixtureAgent(EfficiencyAgent):
+    """Agent with an observable ground-truth, dynamically switching strategy mode."""
+
+    ROUTES = ("flexible", "fast", "pure_m", "pure_p", "pure_s", "seven_pairs", "all_pongs")
+
+    def __init__(
+        self,
+        seed: int = 0,
+        *,
+        persistence: float = 2.0,
+        temperature: float = 1.4,
+        noise: float = 0.15,
+    ):
+        super().__init__(seed=seed, noise=noise)
+        self.persistence = persistence
+        self.temperature = temperature
+        self.route = "flexible"
+
+    def _update_route(self, view: AgentView) -> None:
+        hand = list(view.hand)
+        open_melds = len(view.own.melds)
+        base_distance = steps_to_ready(hand, open_melds)
+        values: dict[str, float] = {}
+        for route in self.ROUTES:
+            value = _route_shape_score(hand, route, open_melds)
+            if route == "fast":
+                value = -5.0 * base_distance
+            elif route == "flexible":
+                value = -2.5 * base_distance + 1.0
+            if route == self.route:
+                value += self.persistence
+            values[route] = value
+        peak = max(values.values())
+        weights = [math.exp((values[route] - peak) / self.temperature) for route in self.ROUTES]
+        self.route = self.random.choices(self.ROUTES, weights=weights, k=1)[0]
+
+    def choose_dingque(self, view: AgentView) -> str:
+        self._update_route(view)
+        if self.route.startswith("pure_"):
+            target = self.route[-1]
+            alternatives = [suit for suit in "mps" if suit != target]
+            return min(alternatives, key=lambda suit: sum(tile_suit(tile) == suit for tile in view.hand))
+        return super().choose_dingque(view)
+
+    def choose_discard(self, view: AgentView) -> int:
+        self._update_route(view)
+        legal = _legal_discard_tiles(view)
+        availability = _expected_wall_counts(view)
+        open_melds = len(view.own.melds)
+        ranked: list[tuple[float, int]] = []
+        for tile in legal:
+            reduced = list(view.hand)
+            reduced.remove(tile)
+            distance = steps_to_ready(reduced, open_melds)
+            useful = effective_tiles(reduced, open_melds, availability, dingque=view.own.dingque)
+            fast_value = -35.0 * distance + 1.5 * sum(useful.values())
+            route_value = _route_shape_score(reduced, self.route, open_melds)
+            if self.route == "fast":
+                route_value = fast_value
+            elif self.route == "flexible":
+                route_value = 0.8 * fast_value + 0.2 * max(
+                    _route_shape_score(reduced, route, open_melds)
+                    for route in ("pure_m", "pure_p", "pure_s", "seven_pairs", "all_pongs")
+                )
+            score = route_value + self.random.uniform(-self.noise, self.noise)
+            ranked.append((score, -tile))
+        return -max(ranked)[1]
+
+    def choose_response(
+        self,
+        view: AgentView,
+        tile: int,
+        source: str,
+        legal_actions: tuple[str, ...],
+    ) -> str:
+        self._update_route(view)
+        if "hu" in legal_actions:
+            # Value routes occasionally pass a small immediate win.
+            if self.route in {"pure_m", "pure_p", "pure_s", "seven_pairs", "all_pongs"}:
+                if self.random.random() < 0.18:
+                    return "pass"
+            return "hu"
+        if self.route == "seven_pairs":
+            return "pass"
+        if self.route.startswith("pure_") and tile_suit(tile) != self.route[-1]:
+            return "pass"
+        if self.route == "all_pongs":
+            if "gang" in legal_actions:
+                return "gang"
+            if "peng" in legal_actions:
+                return "peng"
+        return super().choose_response(view, tile, source, legal_actions)
+
+    def strategy_label(self) -> str:
+        return self.route
+
+
+class LookaheadAgent(EfficiencyAgent):
+    """Independent one-step stochastic lookahead baseline."""
+
+    def __init__(self, seed: int = 0, samples: int = 48):
+        super().__init__(seed=seed)
+        self.samples = samples
+
+    def choose_discard(self, view: AgentView) -> int:
+        legal = _legal_discard_tiles(view)
+        expected = _expected_wall_counts(view)
+        population = [tile for tile, count in enumerate(expected) for _ in range(max(0, round(count * 10)))]
+        if not population:
+            return super().choose_discard(view)
+        open_melds = len(view.own.melds)
+        ranked: list[tuple[float, int]] = []
+        for tile in legal:
+            base = list(view.hand)
+            base.remove(tile)
+            total = 0.0
+            for _ in range(self.samples):
+                draw = self.random.choice(population)
+                drawn = base + [draw]
+                best = 20
+                for discard in set(drawn):
+                    candidate = drawn.copy()
+                    candidate.remove(discard)
+                    best = min(best, steps_to_ready(candidate, open_melds))
+                total += -best
+            ranked.append((total / self.samples, -tile))
+        return -max(ranked)[1]
+
+    def strategy_label(self) -> str:
+        return "lookahead"
