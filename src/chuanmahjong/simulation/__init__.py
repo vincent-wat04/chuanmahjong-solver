@@ -8,6 +8,7 @@ from .agents import (
     RouteMixtureAgent,
 )
 from .evaluation import (
+    ActionPredictionMetrics,
     HiddenHandMetrics,
     RouteMetrics,
     TournamentRunner,
@@ -15,6 +16,7 @@ from .evaluation import (
     binary_log_loss,
     brier_score,
     calibration_curve,
+    evaluate_action_predictions,
     evaluate_hidden_hand_posterior,
     evaluate_route_posterior,
 )
@@ -23,6 +25,7 @@ from .model import AgentView, GameResult, GameTrace
 
 __all__ = [
     "AgentView",
+    "ActionPredictionMetrics",
     "BaseAgent",
     "EfficiencyAgent",
     "GameResult",
@@ -38,6 +41,7 @@ __all__ = [
     "binary_log_loss",
     "brier_score",
     "calibration_curve",
+    "evaluate_action_predictions",
     "evaluate_hidden_hand_posterior",
     "evaluate_route_posterior",
 ]

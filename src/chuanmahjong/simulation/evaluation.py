@@ -23,6 +23,14 @@ class HiddenHandMetrics:
 
 
 @dataclass(frozen=True)
+class ActionPredictionMetrics:
+    observations: int
+    negative_log_likelihood: float
+    top_one_accuracy: float
+    top_three_accuracy: float
+
+
+@dataclass(frozen=True)
 class RouteMetrics:
     observations: int
     cross_entropy: float
@@ -197,6 +205,52 @@ def evaluate_route_posterior(
         cross_entropy=cross_entropy / observations if observations else 0.0,
         multiclass_brier=brier / observations if observations else 0.0,
         top_one_accuracy=correct / observations if observations else 0.0,
+    )
+
+
+def evaluate_action_predictions(
+    trace: GameTrace,
+    *,
+    particles: int = 300,
+    max_particles: int | None = None,
+    seed: int = 0,
+    max_events: int | None = None,
+) -> ActionPredictionMetrics:
+    """Evaluate next-discard posterior predictions on an observed trace."""
+    session = GameSession(
+        list(trace.initial_hand),
+        trace.dealer,
+        player_count=trace.player_count,
+        particles=particles,
+        max_particles=max_particles or particles * 4,
+        seed=seed,
+    )
+    nll = 0.0
+    top_one = 0
+    top_three = 0
+    observations = 0
+    for index, observed in enumerate(trace.observed):
+        if max_events is not None and index >= max_events:
+            break
+        event = observed.event
+        if event["type"] == "discard" and event["player"] != trace.observer:
+            distribution = session.inference.predict_discard_distribution(
+                event["player"],
+                session.state,
+            )
+            actual = event["tile"]
+            probability = max(1e-12, distribution.get(actual, 0.0))
+            nll -= math.log(probability)
+            ranking = sorted(distribution, key=distribution.get, reverse=True)
+            top_one += int(bool(ranking) and ranking[0] == actual)
+            top_three += int(actual in ranking[:3])
+            observations += 1
+        session.record(event)
+    return ActionPredictionMetrics(
+        observations=observations,
+        negative_log_likelihood=nll / observations if observations else 0.0,
+        top_one_accuracy=top_one / observations if observations else 0.0,
+        top_three_accuracy=top_three / observations if observations else 0.0,
     )
 
 

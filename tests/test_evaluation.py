@@ -9,6 +9,7 @@ from chuanmahjong.simulation import (
     binary_log_loss,
     brier_score,
     calibration_curve,
+    evaluate_action_predictions,
     evaluate_hidden_hand_posterior,
     evaluate_route_posterior,
 )
@@ -71,3 +72,23 @@ def test_route_posterior_metrics_replay_labelled_agent():
     assert metrics.cross_entropy >= 0
     assert metrics.multiclass_brier >= 0
     assert 0 <= metrics.top_one_accuracy <= 1
+
+
+def test_action_prediction_metrics_score_observed_discards():
+    agents = {
+        "self": EfficiencyAgent(seed=20),
+        "right": RouteMixtureAgent(seed=21),
+        "left": RandomLegalAgent(seed=22),
+    }
+    trace = GameSimulator(agents, player_count=3, seed=53).play().trace
+    metrics = evaluate_action_predictions(
+        trace,
+        particles=100,
+        max_particles=300,
+        seed=23,
+        max_events=15,
+    )
+    assert metrics.observations > 0
+    assert metrics.negative_log_likelihood >= 0
+    assert 0 <= metrics.top_one_accuracy <= 1
+    assert 0 <= metrics.top_three_accuracy <= 1

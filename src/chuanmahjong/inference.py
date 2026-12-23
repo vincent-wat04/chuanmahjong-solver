@@ -743,6 +743,40 @@ class ParticleFilter:
             distribution[particle.hands[seat].count(tile)] += particle.weight
         return {amount: probability for amount, probability in distribution.items() if probability > 1e-9}
 
+    def predict_discard_distribution(self, seat: str, state: GameState) -> dict[int, float]:
+        """Posterior predictive distribution for an opponent's next discard."""
+        if seat not in self.opponents:
+            raise ValueError("只能预测对手弃牌")
+        result: dict[int, float] = {}
+        for particle in self.particles:
+            if particle.weight <= 0:
+                continue
+            hand = particle.hands[seat]
+            player = state.players[seat]
+            if player.dingque and any(tile_suit(tile) == player.dingque for tile in hand):
+                legal = sorted({tile for tile in hand if tile_suit(tile) == player.dingque})
+            else:
+                legal = sorted(set(hand))
+            prior = self.strategy_model.predict(
+                particle.strategies.get(seat),
+                hand,
+                state,
+                seat,
+            )
+            for tile in legal:
+                likelihood, _ = self._discard_likelihood_and_routes(
+                    hand,
+                    tile,
+                    state,
+                    seat,
+                    prior,
+                )
+                result[tile] = result.get(tile, 0.0) + particle.weight * likelihood
+        total = sum(result.values())
+        if total <= 0:
+            return {}
+        return {tile: probability / total for tile, probability in result.items()}
+
     def strategy_probabilities(self, seat: str) -> dict[str, float]:
         if seat not in self.opponents:
             raise ValueError("只能查询对手策略概率")

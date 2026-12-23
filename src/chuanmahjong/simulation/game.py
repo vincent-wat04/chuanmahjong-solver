@@ -210,6 +210,8 @@ class GameSimulator:
             if decision not in legal:
                 raise ValueError(f"Agent {seat} 返回非法响应 {decision!r}")
             decisions[seat] = decision
+            if "hu" in legal and decision != "hu":
+                self._record({"type": "pass_hu", "player": seat, "tile": tile})
             if decision == "hu":
                 winners.append(seat)
 
