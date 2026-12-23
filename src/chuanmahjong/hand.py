@@ -8,8 +8,8 @@ from typing import Sequence
 from .tiles import SUITS, tile_suit, to_counts
 
 
-@lru_cache(maxsize=300_000)
-def _standard_shanten(counts: tuple[int, ...], open_melds: int) -> int:
+@lru_cache(maxsize=50_000)
+def _standard_shanten_reference(counts: tuple[int, ...], open_melds: int) -> int:
     if not 0 <= open_melds <= 4:
         raise ValueError("副露组数必须为 0..4")
 
@@ -78,6 +78,91 @@ def _standard_shanten(counts: tuple[int, ...], open_melds: int) -> int:
         work[index] += 1
 
     visit(0, 0, 0, 0)
+    return best
+
+
+@lru_cache(maxsize=150_000)
+def _suit_decomposition_states(counts: tuple[int, ...]) -> tuple[tuple[int, int, int], ...]:
+    """Return possible (melds, incomplete groups, eye) decompositions for one suit."""
+    work = list(counts)
+    states: set[tuple[int, int, int]] = set()
+
+    def visit(start: int, melds: int, incomplete: int, eye: int) -> None:
+        index = start
+        while index < 9 and work[index] == 0:
+            index += 1
+        if index == 9:
+            states.add((melds, incomplete, eye))
+            return
+
+        count = work[index]
+        if count >= 3:
+            work[index] -= 3
+            visit(index, melds + 1, incomplete, eye)
+            work[index] += 3
+        if index <= 6 and work[index + 1] and work[index + 2]:
+            work[index] -= 1
+            work[index + 1] -= 1
+            work[index + 2] -= 1
+            visit(index, melds + 1, incomplete, eye)
+            work[index] += 1
+            work[index + 1] += 1
+            work[index + 2] += 1
+
+        if count >= 2:
+            if eye == 0:
+                work[index] -= 2
+                visit(index, melds, incomplete, 1)
+                work[index] += 2
+            work[index] -= 2
+            visit(index, melds, incomplete + 1, eye)
+            work[index] += 2
+
+        if index <= 7 and work[index + 1]:
+            work[index] -= 1
+            work[index + 1] -= 1
+            visit(index, melds, incomplete + 1, eye)
+            work[index] += 1
+            work[index + 1] += 1
+        if index <= 6 and work[index + 2]:
+            work[index] -= 1
+            work[index + 2] -= 1
+            visit(index, melds, incomplete + 1, eye)
+            work[index] += 1
+            work[index + 2] += 1
+
+        work[index] -= 1
+        visit(index, melds, incomplete, eye)
+        work[index] += 1
+
+    visit(0, 0, 0, 0)
+    return tuple(states)
+
+
+@lru_cache(maxsize=500_000)
+def _standard_shanten(counts: tuple[int, ...], open_melds: int) -> int:
+    """Calculate standard distance by combining cached per-suit decompositions."""
+    if not 0 <= open_melds <= 4:
+        raise ValueError("副露组数必须为 0..4")
+    suit_states = (
+        _suit_decomposition_states(counts[0:9]),
+        _suit_decomposition_states(counts[9:18]),
+        _suit_decomposition_states(counts[18:27]),
+    )
+    best = 8
+    for first in suit_states[0]:
+        for second in suit_states[1]:
+            for third in suit_states[2]:
+                eye = first[2] + second[2] + third[2]
+                if eye > 1:
+                    continue
+                melds = open_melds + first[0] + second[0] + third[0]
+                if melds > 4:
+                    continue
+                incomplete = first[1] + second[1] + third[1]
+                usable_incomplete = min(incomplete, 4 - melds)
+                value = 8 - 2 * melds - usable_incomplete - eye
+                best = min(best, value)
     return best
 
 

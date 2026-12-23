@@ -5,12 +5,46 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .hand import is_win, steps_to_ready
 from .rules import GameState
 from .scoring import recognize_patterns
 from .tiles import from_counts, tile_rank, tile_suit, to_counts
+
+
+@lru_cache(maxsize=400_000)
+def _one_draw_progress(
+    hand_counts: tuple[int, ...],
+    remaining_counts: tuple[int, ...],
+    unseen_slots: int,
+    wall_slots: int,
+    open_melds: int,
+    dingque: str | None,
+) -> tuple[int, float, float, tuple[int, ...]]:
+    """Evaluate exact one-draw improvements from the acting player's view."""
+    current_steps = steps_to_ready(hand_counts, open_melds, counts_input=True)
+    improving: list[int] = []
+    improved_copies = 0
+    work = list(hand_counts)
+    for tile, remaining in enumerate(remaining_counts):
+        if remaining <= 0 or work[tile] >= 4:
+            continue
+        if dingque and tile_suit(tile) == dingque:
+            continue
+        work[tile] += 1
+        next_steps = steps_to_ready(work, open_melds, counts_input=True)
+        work[tile] -= 1
+        if next_steps < current_steps:
+            improving.append(tile)
+            improved_copies += remaining
+
+    if unseen_slots <= 0:
+        return current_steps, 0.0, 0.0, tuple(improving)
+    probability = improved_copies / unseen_slots
+    expected_wall_copies = improved_copies * wall_slots / unseen_slots
+    return current_steps, probability, expected_wall_copies, tuple(improving)
 
 
 class InferenceDegenerated(RuntimeError):
@@ -228,10 +262,7 @@ class ParticleFilter:
             if tile not in hand:
                 particle.weight = 0.0
                 continue
-            wall_counts = [0] * 27
-            for wall_tile in particle.wall:
-                wall_counts[wall_tile] += 1
-            likelihood = self._discard_likelihood(hand, tile, state, player, wall_counts)
+            likelihood = self._discard_likelihood(hand, tile, state, player)
             if likelihood <= 0:
                 particle.weight = 0.0
                 continue
@@ -340,8 +371,8 @@ class ParticleFilter:
         observed: int,
         state: GameState,
         seat: str,
-        wall_counts: list[int],
     ) -> float:
+        """Estimate an observed discard from the acting player's information set."""
         player = state.players[seat]
         dingque = player.dingque
         if dingque and any(tile_suit(tile) == dingque for tile in hand):
@@ -351,20 +382,39 @@ class ParticleFilter:
         if observed not in legal:
             return 0.0
 
+        remaining_counts, unseen_slots, wall_slots = self._opponent_view_distribution(
+            hand,
+            state,
+        )
         utilities: dict[int, float] = {}
         for candidate in legal:
             reduced = hand.copy()
             reduced.remove(candidate)
-            steps_from_ready = steps_to_ready(reduced, player.open_meld_count)
-            live_shape_outs = self._live_shape_outs(reduced, wall_counts, dingque)
+            reduced_counts = to_counts(reduced)
+            (
+                steps_from_ready,
+                progress_probability,
+                expected_live_wall_copies,
+                _improving_tiles,
+            ) = _one_draw_progress(
+                reduced_counts,
+                remaining_counts,
+                unseen_slots,
+                wall_slots,
+                player.open_meld_count,
+                dingque,
+            )
             discardability = self._discardability_from_local_shape(hand, candidate)
-            # The live-shape term captures changing table information. A 35p
-            # shape loses value as visible 4p tiles leave few or no copies in
-            # this particle's wall, making a subsequent 5p discard likelier.
+
+            # A zero-live wait receives a strong penalty through log(p). The
+            # probability comes from exact whole-hand improvement checks, not
+            # local shapes, and uses only information visible to this player.
+            log_progress = math.log(max(progress_probability, 1e-8))
             utilities[candidate] = (
-                -2.4 * steps_from_ready
-                + 0.48 * math.log1p(live_shape_outs)
-                + 0.16 * discardability
+                -1.35 * max(0, steps_from_ready)
+                + 0.95 * log_progress
+                + 0.08 * math.log1p(expected_live_wall_copies)
+                + 0.12 * discardability
             )
 
         peak = max(utilities.values())
@@ -375,33 +425,26 @@ class ParticleFilter:
         return 0.9 * strategic + 0.1 * random_component
 
     @staticmethod
-    def _live_shape_outs(hand: list[int], wall_counts: list[int], dingque: str | None) -> float:
-        """Fast live-out score for pairs and two-tile sequence shapes.
+    def _opponent_view_distribution(
+        hand: list[int],
+        state: GameState,
+    ) -> tuple[tuple[int, ...], int, int]:
+        """Return unseen tile counts from this player's information perspective.
 
-        This is deliberately cheaper than a full effective-tile search for
-        every legal discard in every particle. Exact shanten remains the main
-        term; this score supplies the table-dependent distinction.
+        The solver's own hand and sampled particle wall are intentionally not
+        used: the acting opponent cannot see them. Public tiles and the
+        candidate opponent hand are the only removed tiles.
         """
-        counts = [0] * 27
-        for tile in hand:
-            counts[tile] += 1
-        outs: set[int] = set()
-        for tile, count in enumerate(counts):
-            if not count or (dingque and tile_suit(tile) == dingque):
-                continue
-            if count >= 2:
-                outs.add(tile)
-            rank = tile % 9
-            # Consecutive shape, e.g. 34 waits on 2/5 as a future meld.
-            if rank <= 7 and counts[tile + 1]:
-                if rank >= 1:
-                    outs.add(tile - 1)
-                if rank + 2 <= 8:
-                    outs.add(tile + 2)
-            # Gapped shape, e.g. 35 relies on 4.
-            if rank <= 6 and counts[tile + 2]:
-                outs.add(tile + 1)
-        return float(sum(wall_counts[tile] for tile in outs))
+        hand_counts = to_counts(hand)
+        remaining: list[int] = []
+        for tile in range(27):
+            count = 4 - state.revealed_counts[tile] - hand_counts[tile]
+            if count < 0:
+                raise ValueError("候选对手手牌与公开牌数量冲突")
+            remaining.append(count)
+        unseen_slots = sum(remaining)
+        wall_slots = min(state.wall_remaining, unseen_slots)
+        return tuple(remaining), unseen_slots, wall_slots
 
     @staticmethod
     def _discardability_from_local_shape(hand: list[int], tile: int) -> float:

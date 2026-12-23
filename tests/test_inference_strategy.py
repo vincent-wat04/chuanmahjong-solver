@@ -33,7 +33,7 @@ def test_known_self_draw_conditions_wall():
     assert all(len(particle.wall) == before - 1 for particle in model.particles if particle.weight)
 
 
-def test_discard_likelihood_reacts_to_exhausted_wait():
+def test_discard_likelihood_uses_opponent_view_and_exhausted_wait():
     state = make_state()
     # Disable dingque for this focused behavior-model test.
     state.players["right"].dingque = None
@@ -41,14 +41,18 @@ def test_discard_likelihood_reacts_to_exhausted_wait():
     hand = parse_tiles("123m456m789s35p19p9s")
     four_p = parse_tile("4p")
     five_p = parse_tile("5p")
+    eight_p = parse_tile("8p")
 
-    live_wall = [2] * 27
-    live_wall[four_p] = 4
-    exhausted_wall = live_wall.copy()
-    exhausted_wall[four_p] = 0
+    with_live_wait = model._discard_likelihood(hand, five_p, state, "right")
+    remaining, _, _ = model._opponent_view_distribution(hand, state)
+    # The opponent cannot see our 8p, so it remains unknown from their view.
+    assert remaining[eight_p] == 4
+    assert remaining[four_p] == 4
 
-    with_live_wait = model._discard_likelihood(hand, five_p, state, "right", live_wall)
-    with_exhausted_wait = model._discard_likelihood(hand, five_p, state, "right", exhausted_wall)
+    state.revealed_counts[four_p] = 4
+    with_exhausted_wait = model._discard_likelihood(hand, five_p, state, "right")
+    exhausted_remaining, _, _ = model._opponent_view_distribution(hand, state)
+    assert exhausted_remaining[four_p] == 0
     assert with_exhausted_wait > with_live_wait
 
 
