@@ -124,3 +124,4 @@ def test_strategy_only_recommends_dingque_tiles():
     assert recommendations
     assert all(tile_suit(item.tile) == "p" for item in recommendations)
     assert all(0 <= item.risk["any_win"] <= 1 for item in recommendations)
+    assert all(item.completion_standard_error >= 0 for item in recommendations)

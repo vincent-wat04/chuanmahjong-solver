@@ -90,5 +90,7 @@ def test_action_prediction_metrics_score_observed_discards():
     )
     assert metrics.observations > 0
     assert metrics.negative_log_likelihood >= 0
+    assert metrics.posterior_uniform_negative_log_likelihood >= 0
+    assert metrics.uniform_legal_negative_log_likelihood >= 0
     assert 0 <= metrics.top_one_accuracy <= 1
     assert 0 <= metrics.top_three_accuracy <= 1

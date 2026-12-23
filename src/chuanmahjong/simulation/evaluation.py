@@ -26,8 +26,12 @@ class HiddenHandMetrics:
 class ActionPredictionMetrics:
     observations: int
     negative_log_likelihood: float
+    posterior_uniform_negative_log_likelihood: float
+    uniform_legal_negative_log_likelihood: float
     top_one_accuracy: float
     top_three_accuracy: float
+    uniform_legal_top_one: float
+    uniform_legal_top_three: float
 
 
 @dataclass(frozen=True)
@@ -229,10 +233,14 @@ def evaluate_action_predictions(
         seed=seed,
     )
     nll = 0.0
+    posterior_uniform_nll = 0.0
+    uniform_legal_nll = 0.0
     top_one = 0
     top_three = 0
+    uniform_top_one = 0.0
+    uniform_top_three = 0.0
     observations = 0
-    for index, observed in enumerate(trace.observed):
+    for index, (observed, truth) in enumerate(zip(trace.observed, trace.truth, strict=True)):
         if max_events is not None and index >= max_events:
             break
         event = observed.event
@@ -241,19 +249,43 @@ def evaluate_action_predictions(
                 event["player"],
                 session.state,
             )
+            uniform_distribution = session.inference.predict_uniform_discard_distribution(
+                event["player"],
+                session.state,
+            )
             actual = event["tile"]
             probability = max(1e-12, distribution.get(actual, 0.0))
+            uniform_probability = max(1e-12, uniform_distribution.get(actual, 0.0))
             nll -= math.log(probability)
+            posterior_uniform_nll -= math.log(uniform_probability)
             ranking = sorted(distribution, key=distribution.get, reverse=True)
             top_one += int(bool(ranking) and ranking[0] == actual)
             top_three += int(actual in ranking[:3])
+
+            true_hand_before = list(truth.hands[event["player"]]) + [actual]
+            dingque = session.state.players[event["player"]].dingque
+            if dingque:
+                forced = {
+                    tile for tile in true_hand_before
+                    if tile // 9 == "mps".index(dingque)
+                }
+            else:
+                forced = set()
+            legal_count = len(forced or set(true_hand_before))
+            uniform_legal_nll += math.log(max(1, legal_count))
+            uniform_top_one += 1 / max(1, legal_count)
+            uniform_top_three += min(1.0, 3 / max(1, legal_count))
             observations += 1
         session.record(event)
     return ActionPredictionMetrics(
         observations=observations,
         negative_log_likelihood=nll / observations if observations else 0.0,
+        posterior_uniform_negative_log_likelihood=posterior_uniform_nll / observations if observations else 0.0,
+        uniform_legal_negative_log_likelihood=uniform_legal_nll / observations if observations else 0.0,
         top_one_accuracy=top_one / observations if observations else 0.0,
         top_three_accuracy=top_three / observations if observations else 0.0,
+        uniform_legal_top_one=uniform_top_one / observations if observations else 0.0,
+        uniform_legal_top_three=uniform_top_three / observations if observations else 0.0,
     )
 
 

@@ -339,12 +339,14 @@ class BayesianSolverAgent(EfficiencyAgent):
         max_particles: int = 1200,
         rollouts: int = 12,
         horizon: int = 5,
+        opponent_action_limit: int = 4,
     ):
         super().__init__(seed=seed)
         self.particles = particles
         self.max_particles = max_particles
         self.rollouts = rollouts
         self.horizon = horizon
+        self.opponent_action_limit = opponent_action_limit
         self.session: GameSession | None = None
 
     def start_game(
@@ -379,6 +381,7 @@ class BayesianSolverAgent(EfficiencyAgent):
             self.session.state,
             rollout_count=self.rollouts,
             horizon=self.horizon,
+            opponent_action_limit=self.opponent_action_limit,
         )
         return recommendations[0].tile
 

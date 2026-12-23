@@ -45,7 +45,10 @@ class StrategyPosteriorModel:
         self.random_action = random_action
 
     def initial(self, hand: list[int], state: GameState, seat: str) -> dict[str, float]:
-        return self._softmax(self._mode_values(hand, state, seat), self.mode_temperature)
+        return self._softmax(self.route_values(hand, state, seat), self.mode_temperature)
+
+    def route_values(self, hand: list[int], state: GameState, seat: str) -> dict[str, float]:
+        return self._mode_values(hand, state, seat)
 
     def predict(
         self,
@@ -129,6 +132,7 @@ class StrategyPosteriorModel:
         *,
         can_win: bool,
         future_value: float,
+        route_values: dict[str, float] | None = None,
     ) -> dict[str, float]:
         if not can_win:
             return {mode: 0.995 for mode in STRATEGY_MODES}
@@ -142,6 +146,14 @@ class StrategyPosteriorModel:
             "all_pongs": 0.08 + 0.38 * future_value,
             "defense": 0.06,
         }
+        if route_values:
+            finite = [value for value in route_values.values() if value > -50]
+            low = min(finite) if finite else 0.0
+            high = max(finite) if finite else 1.0
+            scale = max(1e-9, high - low)
+            for mode in ("pure_m", "pure_p", "pure_s", "seven_pairs", "all_pongs"):
+                viability = max(0.0, min(1.0, (route_values.get(mode, low) - low) / scale))
+                values[mode] *= 0.35 + 0.65 * viability
         return {mode: min(0.75, max(0.02, value)) for mode, value in values.items()}
 
     def blend_after_hand_mutation(
@@ -183,8 +195,19 @@ class StrategyPosteriorModel:
             "all_pongs": 1.4 * (triplets + open_melds) + 0.55 * pairs,
             "defense": 0.35 + 0.20 * open_melds,
         }
+        public_by_suit = {
+            suit: sum(
+                state.revealed_counts[tile]
+                for tile in range(27)
+                if tile_suit(tile) == suit
+            )
+            for suit in "mps"
+        }
         for mode in ("pure_m", "pure_p", "pure_s"):
             target = mode[-1]
+            # Publicly exhausted target-suit tiles reduce route viability and
+            # eventually move probability back toward fast/flexible play.
+            values[mode] -= 0.12 * public_by_suit[target]
             exposed_suits = {
                 tile_suit(meld.tile)
                 for meld in player.melds

@@ -33,7 +33,7 @@ HELP = """
   gang 玩家 牌 ming|an|add [来源玩家]
   hu 玩家 [牌]
   pass 玩家 hu              记录该玩家对最近弃牌没有胡
-  ask [limit=5] [rollouts=60] [horizon=8]
+  ask [limit=5] [rollouts=60] [horizon=8] [opponent_actions=6]
   possession 玩家 牌       查看该玩家持有此牌数量的概率
   strategy 玩家            查看该玩家当前策略模式后验
   layout 玩家              查看该玩家理牌顺序后验
@@ -211,6 +211,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
             session.state,
             rollout_count=int(options.get("rollouts", "60")),
             horizon=int(options.get("horizon", "8")),
+            opponent_action_limit=int(options.get("opponent_actions", "6")),
         )
         output = format_recommendations(recommendations, int(options.get("limit", "5")))
     elif command == "possession":

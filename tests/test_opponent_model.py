@@ -58,3 +58,15 @@ def test_call_nearly_eliminates_seven_pairs_mode():
     posterior = model.condition_on_call(prior, tile=parse_tile("7s"), call="peng")
     assert posterior["seven_pairs"] < 1e-4
     assert posterior["all_pongs"] > prior["all_pongs"]
+
+
+def test_public_target_suit_depletion_reduces_pure_route_probability():
+    state = GameState.new(parse_tiles("123456m258p34679s"), dealer="self")
+    hand = parse_tiles("123m2345678999p")
+    model = StrategyPosteriorModel()
+    before = model.initial(hand, state, "right")
+    for tile in range(9, 18):
+        state.revealed_counts[tile] = 2
+    after = model.initial(hand, state, "right")
+    assert after["pure_p"] < before["pure_p"]
+    assert after["fast"] > before["fast"]

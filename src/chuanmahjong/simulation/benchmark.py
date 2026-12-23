@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from dataclasses import asdict, dataclass
 
 from .agents import (
@@ -31,7 +30,8 @@ class BenchmarkReport:
     route_brier: float
     route_top_one: float
     action_negative_log_likelihood: float
-    uniform_action_nll: float
+    posterior_uniform_action_nll: float
+    uniform_legal_action_nll: float
     action_top_one: float
     action_top_three: float
     efficiency_self_win_rate: float
@@ -148,7 +148,12 @@ def run_benchmark(
         action_negative_log_likelihood=mean(
             [metric.negative_log_likelihood for metric in action_metrics]
         ),
-        uniform_action_nll=math.log(27),
+        posterior_uniform_action_nll=mean(
+            [metric.posterior_uniform_negative_log_likelihood for metric in action_metrics]
+        ),
+        uniform_legal_action_nll=mean(
+            [metric.uniform_legal_negative_log_likelihood for metric in action_metrics]
+        ),
         action_top_one=mean([metric.top_one_accuracy for metric in action_metrics]),
         action_top_three=mean([metric.top_three_accuracy for metric in action_metrics]),
         efficiency_self_win_rate=efficiency_wins / games,
