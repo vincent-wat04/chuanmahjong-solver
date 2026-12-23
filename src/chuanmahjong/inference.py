@@ -9,6 +9,7 @@ from functools import lru_cache
 from typing import Any
 
 from .hand import is_win, steps_to_ready
+from .layout_model import LAYOUT_HYPOTHESES, LayoutPosteriorModel
 from .opponent_model import (
     STRATEGY_MODES,
     DiscardFeatures,
@@ -61,6 +62,7 @@ class Particle:
     wall: list[int]
     weight: float = 1.0
     strategies: dict[str, dict[str, float]] = field(default_factory=dict)
+    layouts: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def clone(self) -> "Particle":
         return Particle(
@@ -68,6 +70,7 @@ class Particle:
             wall=self.wall.copy(),
             weight=self.weight,
             strategies={seat: probabilities.copy() for seat, probabilities in self.strategies.items()},
+            layouts={seat: probabilities.copy() for seat, probabilities in self.layouts.items()},
         )
 
     def signature(self) -> tuple[tuple[int, ...], ...]:
@@ -108,6 +111,7 @@ class ParticleFilter:
         self.size = size
         self.random = random.Random(seed)
         self.strategy_model = StrategyPosteriorModel()
+        self.layout_model = LayoutPosteriorModel()
         self.particles: list[Particle] = []
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
@@ -163,12 +167,17 @@ class ParticleFilter:
                 seat: self.strategy_model.initial(hands[seat], state, seat)
                 for seat in self.opponents
             }
+            layouts = {
+                seat: self.layout_model.initial()
+                for seat in self.opponents
+            }
             self.particles.append(
                 Particle(
                     hands=hands,
                     wall=remaining,
                     weight=1 / target,
                     strategies=strategies,
+                    layouts=layouts,
                 )
             )
 
@@ -201,9 +210,9 @@ class ParticleFilter:
         self._observation_hits = None
 
         if kind == "draw":
-            self._observe_draw(player, event.get("tile"))
+            self._observe_draw(player, event.get("tile"), event.get("insert"))
         elif kind == "discard" and player != "self":
-            self._observe_discard(player, event["tile"], state)
+            self._observe_discard(player, event["tile"], state, event.get("slot"))
         elif kind == "peng" and player != "self":
             self._observe_remove(player, event["tile"], 2, "peng", state)
         elif kind == "gang" and player != "self":
@@ -262,7 +271,12 @@ class ParticleFilter:
             observation_hits=self._observation_hits,
         )
 
-    def _observe_draw(self, player: str, known_tile: int | None) -> None:
+    def _observe_draw(
+        self,
+        player: str,
+        known_tile: int | None,
+        insertion: str | int | None = None,
+    ) -> None:
         if player == "self":
             if known_tile is None:
                 raise ValueError("己方摸牌必须已知")
@@ -286,9 +300,27 @@ class ParticleFilter:
                 continue
             index = self.random.randrange(len(particle.wall))
             tile = particle.wall.pop(index)
-            particle.hands[player].append(tile)
+            hand = particle.hands[player]
+            hand_before = hand.copy()
+            hand.append(tile)
+            if insertion is not None:
+                prior = particle.layouts.get(player) or self.layout_model.initial()
+                marginal, posterior = self.layout_model.insertion_update(
+                    prior,
+                    hand_before,
+                    tile,
+                    insertion,
+                )
+                particle.weight *= marginal
+                particle.layouts[player] = posterior
 
-    def _observe_discard(self, player: str, tile: int, state: GameState) -> None:
+    def _observe_discard(
+        self,
+        player: str,
+        tile: int,
+        state: GameState,
+        slot: int | None = None,
+    ) -> None:
         compatible = 0
         for particle in self.particles:
             if particle.weight <= 0:
@@ -310,6 +342,16 @@ class ParticleFilter:
                 player,
                 prior,
             )
+            if slot is not None:
+                layout_prior = particle.layouts.get(player) or self.layout_model.initial()
+                position_likelihood, layout_posterior = self.layout_model.discard_update(
+                    layout_prior,
+                    hand,
+                    tile,
+                    slot,
+                )
+                likelihood *= position_likelihood
+                particle.layouts[player] = layout_posterior
             if likelihood <= 0:
                 particle.weight = 0.0
                 continue
@@ -777,6 +819,19 @@ class ParticleFilter:
             return {}
         return {tile: probability / total for tile, probability in result.items()}
 
+    def layout_probabilities(self, seat: str) -> dict[str, float]:
+        if seat not in self.opponents:
+            raise ValueError("只能查询对手理牌模式")
+        result = {hypothesis: 0.0 for hypothesis in LAYOUT_HYPOTHESES}
+        for particle in self.particles:
+            probabilities = particle.layouts.get(seat) or self.layout_model.initial()
+            for hypothesis in LAYOUT_HYPOTHESES:
+                result[hypothesis] += particle.weight * probabilities.get(hypothesis, 0.0)
+        total = sum(result.values())
+        if total <= 0:
+            return self.layout_model.initial()
+        return {hypothesis: value / total for hypothesis, value in result.items()}
+
     def strategy_probabilities(self, seat: str) -> dict[str, float]:
         if seat not in self.opponents:
             raise ValueError("只能查询对手策略概率")
@@ -807,6 +862,10 @@ class ParticleFilter:
                 if not player.active:
                     continue
                 hand = particle.hands[seat]
+                if hand.count(tile) >= 4:
+                    # This particle conflicts with the known tile in our hand;
+                    # it cannot assign a fifth copy to a winning candidate.
+                    continue
                 if hand.count(tile) >= 2 and (not player.dingque or tile_suit(tile) != player.dingque):
                     callers += 1
                 candidate = hand + [tile]

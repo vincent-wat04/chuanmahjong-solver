@@ -12,6 +12,8 @@ def test_cli_minimal_flow(tmp_path):
     session, strategy_output, _ = run_command(session, "strategy right")
     assert "flexible=" in strategy_output
     assert "fast=" in strategy_output
+    session, layout_output, _ = run_command(session, "layout right")
+    assert "random=" in layout_output or ":asc=" in layout_output
 
     path = tmp_path / "game.json"
     session, _, _ = run_command(session, f"save {path}")
