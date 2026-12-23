@@ -117,6 +117,7 @@ def evaluate_hidden_hand_posterior(
     particles: int = 400,
     max_particles: int | None = None,
     seed: int = 0,
+    max_events: int | None = None,
 ) -> HiddenHandMetrics:
     """Replay public events and score inferred tile counts against ground truth."""
     if not trace.initial_hand:
@@ -134,7 +135,9 @@ def evaluate_hidden_hand_posterior(
     observations = 0
     resets = 0
 
-    for observed, truth in zip(trace.observed, trace.truth, strict=True):
+    for index, (observed, truth) in enumerate(zip(trace.observed, trace.truth, strict=True)):
+        if max_events is not None and index >= max_events:
+            break
         session.record(observed.event)
         if session.last_warning:
             resets += 1
