@@ -1,0 +1,261 @@
+"""Interactive command-line interface."""
+
+from __future__ import annotations
+
+import shlex
+import sys
+from pathlib import Path
+
+from .rules import SEATS
+from .session import GameSession
+from .strategy import StrategyEngine, format_recommendations
+from .tiles import SUIT_NAMES, format_tile, format_tiles, parse_tile, parse_tiles
+
+SEAT_ALIASES = {
+    "self": "self",
+    "me": "self",
+    "我": "self",
+    "right": "right",
+    "下家": "right",
+    "opposite": "opposite",
+    "对家": "opposite",
+    "left": "left",
+    "上家": "left",
+}
+
+HELP = """
+命令：
+  new [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
+      新开一局。牌可写成 123m456p789s，也可逐张输入。
+  dingque 玩家 m|p|s
+  draw 玩家 牌|? [insert=g5]
+  discard 玩家 牌 [slot=11]
+  peng 玩家 牌 来源玩家
+  gang 玩家 牌 ming|an|add [来源玩家]
+  hu 玩家 [牌]
+  pass 玩家 hu              记录该玩家对最近弃牌没有胡
+  ask [limit=5] [rollouts=60] [horizon=8]
+  possession 玩家 牌       查看该玩家持有此牌数量的概率
+  state                     查看当前局面
+  undo                      撤销上一事件
+  save 路径 / load 路径
+  help / quit
+
+玩家：self/我、right/下家、opposite/对家、left/上家
+牌：m=万，p=筒，s=条，例如 5m、8p、3s。
+""".strip()
+
+
+def _seat(value: str) -> str:
+    try:
+        return SEAT_ALIASES[value]
+    except KeyError as exc:
+        raise ValueError(f"未知玩家 {value!r}") from exc
+
+
+def _options(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
+    positional: list[str] = []
+    options: dict[str, str] = {}
+    for token in tokens:
+        if "=" in token:
+            key, value = token.split("=", 1)
+            options[key.lstrip("-")] = value
+        else:
+            positional.append(token)
+    return positional, options
+
+
+def _show_state(session: GameSession) -> str:
+    state = session.state
+    lines = [
+        f"庄家：{state.dealer}  牌墙：{state.wall_remaining}  已胡：{', '.join(state.winners) or '无'}",
+        f"己方手牌（{len(state.own.hand or [])}）：{format_tiles(state.own.hand or [])}",
+    ]
+    for seat in SEATS:
+        player = state.players[seat]
+        dingque = SUIT_NAMES.get(player.dingque, "未定")
+        melds = " ".join(f"{meld.kind}:{format_tile(meld.tile)}" for meld in player.melds) or "无"
+        discards = " ".join(format_tile(item.tile) for item in player.discards) or "无"
+        lines.append(
+            f"{seat:8} 暗牌={player.concealed_count:2} 缺={dingque} "
+            f"副露=[{melds}] 弃牌=[{discards}] {'在局' if player.active else '退出'}"
+        )
+    diagnostics = session.inference.last_diagnostics
+    lines.append(
+        "后验粒子："
+        f"当前={len(session.inference.particles)}/{session.inference.max_size} "
+        f"更新前有效≈{diagnostics.posterior_ess:.0f} "
+        f"存活={diagnostics.survival_ratio:.1%} "
+        f"不同状态={diagnostics.unique_after} "
+        f"{'已重采样' if diagnostics.resampled else '未重采样'}"
+    )
+    return "\n".join(lines)
+
+
+def run_command(session: GameSession | None, line: str) -> tuple[GameSession | None, str, bool]:
+    tokens = shlex.split(line)
+    if not tokens:
+        return session, "", False
+    command, args = tokens[0].lower(), tokens[1:]
+
+    if command in {"quit", "exit", "q"}:
+        return session, "", True
+    if command in {"help", "?"}:
+        return session, HELP, False
+
+    if command == "new":
+        positional, options = _options(args)
+        if not positional:
+            raise ValueError("new 需要输入己方手牌")
+        hand = parse_tiles("".join(positional))
+        dealer = _seat(options.get("dealer", "self" if len(hand) == 14 else "right"))
+        particles = int(options.get("particles", "1500"))
+        max_particles = int(options.get("max_particles", str(min(12_000, particles * 4))))
+        seed = int(options.get("seed", "0"))
+        session = GameSession(
+            hand,
+            dealer,
+            particles=particles,
+            max_particles=max_particles,
+            seed=seed,
+        )
+        return session, "新对局已建立。\n" + _show_state(session), False
+
+    if command == "load":
+        if len(args) != 1:
+            raise ValueError("用法：load 路径")
+        session = GameSession.load(args[0])
+        return session, "对局已加载。\n" + _show_state(session), False
+
+    if session is None:
+        raise ValueError("请先使用 new 建立对局，或使用 load 加载对局")
+
+    if command == "dingque":
+        if len(args) != 2:
+            raise ValueError("用法：dingque 玩家 m|p|s")
+        event = {"type": "dingque", "player": _seat(args[0]), "suit": args[1].lower()}
+        session.record(event)
+        output = "已记录定缺。"
+    elif command == "draw":
+        positional, options = _options(args)
+        if len(positional) != 2:
+            raise ValueError("用法：draw 玩家 牌|? [insert=g5]")
+        seat = _seat(positional[0])
+        tile = None if positional[1] == "?" else parse_tile(positional[1])
+        event = {"type": "draw", "player": seat, "tile": tile}
+        if "insert" in options:
+            event["insert"] = options["insert"]
+        session.record(event)
+        output = "已记录摸牌。"
+    elif command == "discard":
+        positional, options = _options(args)
+        if len(positional) != 2:
+            raise ValueError("用法：discard 玩家 牌 [slot=11]")
+        event = {
+            "type": "discard",
+            "player": _seat(positional[0]),
+            "tile": parse_tile(positional[1]),
+        }
+        if "slot" in options:
+            event["slot"] = int(options["slot"])
+        session.record(event)
+        output = "已记录弃牌。"
+    elif command == "peng":
+        if len(args) != 3:
+            raise ValueError("用法：peng 玩家 牌 来源玩家")
+        event = {
+            "type": "peng",
+            "player": _seat(args[0]),
+            "tile": parse_tile(args[1]),
+            "source": _seat(args[2]),
+        }
+        session.record(event)
+        output = "已记录碰牌。"
+    elif command == "gang":
+        if len(args) not in {3, 4}:
+            raise ValueError("用法：gang 玩家 牌 ming|an|add [来源玩家]")
+        kind = args[2]
+        event = {
+            "type": "gang",
+            "player": _seat(args[0]),
+            "tile": parse_tile(args[1]),
+            "kind": kind,
+        }
+        if kind == "ming":
+            if len(args) != 4:
+                raise ValueError("明杠必须提供来源玩家")
+            event["source"] = _seat(args[3])
+        session.record(event)
+        output = "已记录杠牌。"
+    elif command == "hu":
+        if len(args) not in {1, 2}:
+            raise ValueError("用法：hu 玩家 [牌]")
+        event = {"type": "hu", "player": _seat(args[0])}
+        if len(args) == 2:
+            event["tile"] = parse_tile(args[1])
+        session.record(event)
+        output = "已记录胡牌。"
+    elif command == "pass":
+        if len(args) != 2 or args[1].lower() != "hu":
+            raise ValueError("用法：pass 玩家 hu")
+        event = {"type": "pass_hu", "player": _seat(args[0])}
+        session.record(event)
+        output = "已记录过胡，并按大牌升级潜力更新对手手牌权重。"
+    elif command == "ask":
+        _, options = _options(args)
+        engine = StrategyEngine(session.inference)
+        recommendations = engine.recommend_discards(
+            session.state,
+            rollout_count=int(options.get("rollouts", "60")),
+            horizon=int(options.get("horizon", "8")),
+        )
+        output = format_recommendations(recommendations, int(options.get("limit", "5")))
+    elif command == "possession":
+        if len(args) != 2:
+            raise ValueError("用法：possession 玩家 牌")
+        seat, tile = _seat(args[0]), parse_tile(args[1])
+        if seat == "self":
+            amount = (session.state.own.hand or []).count(tile)
+            output = f"己方持有 {format_tile(tile)}：{amount} 张（确定）"
+        else:
+            distribution = session.inference.tile_possession(seat, tile)
+            output = "  ".join(f"{amount}张={probability:.1%}" for amount, probability in distribution.items())
+    elif command == "state":
+        output = _show_state(session)
+    elif command == "undo":
+        event = session.undo()
+        output = f"已撤销：{event}"
+    elif command == "save":
+        if len(args) != 1:
+            raise ValueError("用法：save 路径")
+        session.save(args[0])
+        output = f"已保存到 {Path(args[0]).resolve()}"
+    else:
+        raise ValueError(f"未知命令 {command!r}，输入 help 查看帮助")
+
+    if session.last_warning:
+        output += "\n警告：" + session.last_warning
+    return session, output, False
+
+
+def main() -> None:
+    print("川麻 Solver 0.1。输入 help 查看命令。")
+    session: GameSession | None = None
+    while True:
+        try:
+            line = input("chuanmj> ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        try:
+            session, output, should_quit = run_command(session, line)
+            if output:
+                print(output)
+            if should_quit:
+                return
+        except Exception as exc:  # CLI boundary: present a concise recoverable error.
+            print(f"错误：{exc}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
