@@ -179,7 +179,7 @@ PYTHONPATH=src python -m chuanmahjong.simulation.benchmark --games 5
 - 隐藏牌数量均方误差和精确数量 log loss；
 - 策略模式交叉熵、Brier score 和 Top-1；
 - 下一弃牌负对数似然、Top-1 和 Top-3；
-- 相同发牌种子下效率基线与 Bayesian solver 的胡牌率和头游率。
+- 相同发牌种子下效率基线与 Bayesian solver 的胡牌率、头游率和每局点炮次数。
 
 模拟 Agent 和推断模型并不完全共享决策公式；Lookahead Agent 用于检查模型失配下的表现，避免模型仅在“自己生成的数据”上证明自己。
 
