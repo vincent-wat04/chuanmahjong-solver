@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
 from .hand import is_win, steps_to_ready
+from .opponent_model import (
+    STRATEGY_MODES,
+    DiscardFeatures,
+    StrategyPosteriorModel,
+)
 from .rules import GameState
-from .scoring import recognize_patterns
 from .tiles import from_counts, tile_rank, tile_suit, to_counts
 
 
@@ -56,12 +60,14 @@ class Particle:
     hands: dict[str, list[int]]
     wall: list[int]
     weight: float = 1.0
+    strategies: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def clone(self) -> "Particle":
         return Particle(
             hands={seat: hand.copy() for seat, hand in self.hands.items()},
             wall=self.wall.copy(),
             weight=self.weight,
+            strategies={seat: probabilities.copy() for seat, probabilities in self.strategies.items()},
         )
 
     def signature(self) -> tuple[tuple[int, ...], ...]:
@@ -101,6 +107,7 @@ class ParticleFilter:
         self.max_size = max(size, max_size or min(12_000, size * 4))
         self.size = size
         self.random = random.Random(seed)
+        self.strategy_model = StrategyPosteriorModel()
         self.particles: list[Particle] = []
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
@@ -152,7 +159,18 @@ class ParticleFilter:
                     chosen_indices = sorted(self.random.sample(range(len(remaining)), count), reverse=True)
                     hand = [remaining.pop(index) for index in chosen_indices]
                 hands[seat] = hand
-            self.particles.append(Particle(hands=hands, wall=remaining, weight=1 / target))
+            strategies = {
+                seat: self.strategy_model.initial(hands[seat], state, seat)
+                for seat in self.opponents
+            }
+            self.particles.append(
+                Particle(
+                    hands=hands,
+                    wall=remaining,
+                    weight=1 / target,
+                    strategies=strategies,
+                )
+            )
 
         self.size = target
         unique = self.unique_particle_count()
@@ -187,10 +205,10 @@ class ParticleFilter:
         elif kind == "discard" and player != "self":
             self._observe_discard(player, event["tile"], state)
         elif kind == "peng" and player != "self":
-            self._observe_remove(player, event["tile"], 2)
+            self._observe_remove(player, event["tile"], 2, "peng", state)
         elif kind == "gang" and player != "self":
             amount = {"ming": 3, "an": 4, "add": 1}[event["kind"]]
-            self._observe_remove(player, event["tile"], amount)
+            self._observe_remove(player, event["tile"], amount, "gang", state)
         elif kind == "pass_hu" and player != "self":
             tile = event.get("tile")
             if tile is None:
@@ -198,6 +216,17 @@ class ParticleFilter:
                     raise ValueError("当前没有可以响应的弃牌")
                 tile = state.last_discard[1]
             self._observe_pass_hu(player, tile, state)
+        elif kind == "dingque" and player in self.opponents:
+            strategy_state = post_state or state
+            for particle in self.particles:
+                if particle.weight <= 0:
+                    continue
+                particle.strategies[player] = self.strategy_model.predict(
+                    particle.strategies.get(player),
+                    particle.hands[player],
+                    strategy_state,
+                    player,
+                )
 
         if kind not in {"draw", "discard", "peng", "gang", "pass_hu"}:
             return
@@ -268,16 +297,36 @@ class ParticleFilter:
             if tile not in hand:
                 particle.weight = 0.0
                 continue
-            likelihood = self._discard_likelihood(hand, tile, state, player)
+            prior = self.strategy_model.predict(
+                particle.strategies.get(player),
+                hand,
+                state,
+                player,
+            )
+            likelihood, posterior = self._discard_likelihood_and_routes(
+                hand,
+                tile,
+                state,
+                player,
+                prior,
+            )
             if likelihood <= 0:
                 particle.weight = 0.0
                 continue
             particle.weight *= likelihood
+            particle.strategies[player] = posterior
             hand.remove(tile)
             compatible += 1
         self._observation_hits = compatible
 
-    def _observe_remove(self, player: str, tile: int, amount: int) -> None:
+    def _observe_remove(
+        self,
+        player: str,
+        tile: int,
+        amount: int,
+        call: str,
+        state: GameState,
+    ) -> None:
         compatible = 0
         for particle in self.particles:
             if particle.weight <= 0:
@@ -288,11 +337,22 @@ class ParticleFilter:
                 continue
             for _ in range(amount):
                 hand.remove(tile)
+            prior = self.strategy_model.predict(
+                particle.strategies.get(player),
+                hand,
+                state,
+                player,
+            )
+            particle.strategies[player] = self.strategy_model.condition_on_call(
+                prior,
+                tile=tile,
+                call=call,
+            )
             compatible += 1
         self._observation_hits = compatible
 
     def _observe_pass_hu(self, player: str, tile: int, state: GameState) -> None:
-        """Downweight winning hands, while preserving plausible value-chasing passes."""
+        """Jointly update hand and strategy beliefs after a declined win."""
         player_state = state.players[player]
         meld_tiles = [
             meld.tile
@@ -304,34 +364,31 @@ class ParticleFilter:
             if particle.weight <= 0:
                 continue
             hand = particle.hands[player]
-            winning_hand = hand + [tile]
-            if not is_win(
-                winning_hand,
+            can_win = is_win(
+                hand + [tile],
                 player_state.open_meld_count,
                 player_state.dingque,
-            ):
-                # Not declaring hu is almost certain when this particle could
-                # not win; leave a little room for input/model errors.
-                particle.weight *= 0.995
-                continue
-
-            winning_candidates += 1
-            future_value = self._big_hand_potential(hand, meld_tiles, player_state.open_meld_count)
-            patterns = recognize_patterns(
-                winning_hand,
-                meld_tiles,
-                open_melds=player_state.open_meld_count,
-                dingque=player_state.dingque,
-            ).patterns
-            immediate_value = self._pattern_value(patterns)
-            upgrade_room = max(0.0, future_value - 0.65 * immediate_value)
-            # 5% unexplained/random pass, plus extra probability when the
-            # concealed shape supports a more valuable future hand.
-            pass_probability = min(
-                0.75,
-                0.05 + 0.45 * upgrade_room + 0.15 * future_value,
             )
-            particle.weight *= pass_probability
+            if can_win:
+                winning_candidates += 1
+            future_value = self._big_hand_potential(
+                hand,
+                meld_tiles,
+                player_state.open_meld_count,
+            )
+            prior = self.strategy_model.predict(
+                particle.strategies.get(player),
+                hand,
+                state,
+                player,
+            )
+            likelihoods = self.strategy_model.pass_hu_likelihoods(
+                can_win=can_win,
+                future_value=future_value,
+            )
+            marginal, posterior = self.strategy_model.update_from_action(prior, likelihoods)
+            particle.weight *= marginal
+            particle.strategies[player] = posterior
         self._observation_hits = winning_candidates
 
     @staticmethod
@@ -363,18 +420,6 @@ class ParticleFilter:
             golden_hook_route,
         )
 
-    @staticmethod
-    def _pattern_value(patterns: tuple[str, ...]) -> float:
-        values = {
-            "基本胡": 0.0,
-            "碰碰胡": 0.35,
-            "七对": 0.45,
-            "龙七对": 0.85,
-            "清一色": 0.55,
-            "金钩钓": 0.70,
-        }
-        return min(1.0, sum(values.get(pattern, 0.0) for pattern in patterns))
-
     def _discard_likelihood(
         self,
         hand: list[int],
@@ -382,7 +427,26 @@ class ParticleFilter:
         state: GameState,
         seat: str,
     ) -> float:
-        """Estimate an observed discard from the acting player's information set."""
+        """Backward-compatible marginal likelihood for one observed discard."""
+        prior = self.strategy_model.initial(hand, state, seat)
+        likelihood, _ = self._discard_likelihood_and_routes(
+            hand,
+            observed,
+            state,
+            seat,
+            prior,
+        )
+        return likelihood
+
+    def _discard_likelihood_and_routes(
+        self,
+        hand: list[int],
+        observed: int,
+        state: GameState,
+        seat: str,
+        route_prior: dict[str, float],
+    ) -> tuple[float, dict[str, float]]:
+        """Marginalize discard likelihood over the player's latent strategy."""
         player = state.players[seat]
         dingque = player.dingque
         if dingque and any(tile_suit(tile) == dingque for tile in hand):
@@ -390,49 +454,48 @@ class ParticleFilter:
         else:
             legal = sorted(set(hand))
         if observed not in legal:
-            return 0.0
+            return 0.0, route_prior
 
         remaining_counts, unseen_slots, wall_slots = self._opponent_view_distribution(
             hand,
             state,
         )
-        utilities: dict[int, float] = {}
+        features: dict[int, DiscardFeatures] = {}
         for candidate in legal:
             reduced = hand.copy()
             reduced.remove(candidate)
-            reduced_counts = to_counts(reduced)
             (
                 steps_from_ready,
                 progress_probability,
                 expected_live_wall_copies,
                 _improving_tiles,
             ) = _one_draw_progress(
-                reduced_counts,
+                to_counts(reduced),
                 remaining_counts,
                 unseen_slots,
                 wall_slots,
                 player.open_meld_count,
                 dingque,
             )
-            discardability = self._discardability_from_local_shape(hand, candidate)
-
-            # A zero-live wait receives a strong penalty through log(p). The
-            # probability comes from exact whole-hand improvement checks, not
-            # local shapes, and uses only information visible to this player.
-            log_progress = math.log(max(progress_probability, 1e-8))
-            utilities[candidate] = (
-                -1.35 * max(0, steps_from_ready)
-                + 0.95 * log_progress
-                + 0.08 * math.log1p(expected_live_wall_copies)
-                + 0.12 * discardability
+            features[candidate] = DiscardFeatures(
+                tile=candidate,
+                hand_after=tuple(sorted(reduced)),
+                steps=steps_from_ready,
+                progress_probability=progress_probability,
+                expected_live_wall_copies=expected_live_wall_copies,
+                discardability=self._discardability_from_local_shape(hand, candidate),
             )
 
-        peak = max(utilities.values())
-        exp_values = {tile: math.exp(value - peak) for tile, value in utilities.items()}
-        strategic = exp_values[observed] / sum(exp_values.values())
-        # Humans sometimes choose a non-modelled line; never overcommit to one policy.
-        random_component = 1.0 / len(legal)
-        return 0.9 * strategic + 0.1 * random_component
+        action_probabilities = self.strategy_model.discard_action_probabilities(
+            features,
+            state,
+            seat,
+        )
+        route_likelihoods = {
+            mode: action_probabilities[mode][observed]
+            for mode in STRATEGY_MODES
+        }
+        return self.strategy_model.update_from_action(route_prior, route_likelihoods)
 
     @staticmethod
     def _opponent_view_distribution(
@@ -618,6 +681,19 @@ class ParticleFilter:
                     second_tiles[second_index],
                     first_tiles[first_index],
                 )
+                continue
+            for location in (first, second):
+                if location == "wall":
+                    continue
+                previous = particle.strategies.get(location) or self.strategy_model.initial(
+                    particle.hands[location], state, location
+                )
+                particle.strategies[location] = self.strategy_model.blend_after_hand_mutation(
+                    previous,
+                    particle.hands[location],
+                    state,
+                    location,
+                )
 
     @staticmethod
     def _location_log_score(tiles: list[int], expected_counts: list[float]) -> float:
@@ -666,6 +742,21 @@ class ParticleFilter:
         for particle in self.particles:
             distribution[particle.hands[seat].count(tile)] += particle.weight
         return {amount: probability for amount, probability in distribution.items() if probability > 1e-9}
+
+    def strategy_probabilities(self, seat: str) -> dict[str, float]:
+        if seat not in self.opponents:
+            raise ValueError("只能查询对手策略概率")
+        result = {mode: 0.0 for mode in STRATEGY_MODES}
+        for particle in self.particles:
+            probabilities = particle.strategies.get(seat)
+            if probabilities is None:
+                probabilities = {mode: 1 / len(STRATEGY_MODES) for mode in STRATEGY_MODES}
+            for mode in STRATEGY_MODES:
+                result[mode] += particle.weight * probabilities.get(mode, 0.0)
+        total = sum(result.values())
+        if total <= 0:
+            return {mode: 1 / len(STRATEGY_MODES) for mode in STRATEGY_MODES}
+        return {mode: value / total for mode, value in result.items()}
 
     def discard_risk(self, tile: int, state: GameState) -> dict[str, Any]:
         per_player = {seat: 0.0 for seat in self.opponents}

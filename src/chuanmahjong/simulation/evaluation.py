@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..opponent_model import STRATEGY_MODES
 from ..rules import seats_for
 from ..session import GameSession
 from .game import GameSimulator
@@ -19,6 +20,14 @@ class HiddenHandMetrics:
     tile_count_mse: float
     exact_count_log_loss: float
     conditional_resets: int
+
+
+@dataclass(frozen=True)
+class RouteMetrics:
+    observations: int
+    cross_entropy: float
+    multiclass_brier: float
+    top_one_accuracy: float
 
 
 @dataclass(frozen=True)
@@ -139,6 +148,55 @@ def evaluate_hidden_hand_posterior(
         tile_count_mse=squared_error / observations if observations else 0.0,
         exact_count_log_loss=exact_log_loss / observations if observations else 0.0,
         conditional_resets=resets,
+    )
+
+
+def evaluate_route_posterior(
+    trace: GameTrace,
+    target_seat: str,
+    *,
+    particles: int = 400,
+    max_particles: int | None = None,
+    seed: int = 0,
+    max_events: int | None = None,
+) -> RouteMetrics:
+    """Score latent strategy probabilities against a labelled simulation agent."""
+    if target_seat == trace.observer:
+        raise ValueError("策略后验评估目标必须是对手")
+    session = GameSession(
+        list(trace.initial_hand),
+        trace.dealer,
+        player_count=trace.player_count,
+        particles=particles,
+        max_particles=max_particles or particles * 4,
+        seed=seed,
+    )
+    cross_entropy = 0.0
+    brier = 0.0
+    correct = 0
+    observations = 0
+    pairs = zip(trace.observed, trace.truth, strict=True)
+    for index, (observed, truth) in enumerate(pairs):
+        if max_events is not None and index >= max_events:
+            break
+        session.record(observed.event)
+        label = truth.strategies.get(target_seat)
+        if label not in STRATEGY_MODES or target_seat not in session.inference.opponents:
+            continue
+        probabilities = session.inference.strategy_probabilities(target_seat)
+        cross_entropy -= math.log(max(1e-12, probabilities[label]))
+        brier += sum(
+            (probabilities[mode] - float(mode == label)) ** 2
+            for mode in STRATEGY_MODES
+        )
+        predicted = max(probabilities, key=probabilities.get)
+        correct += int(predicted == label)
+        observations += 1
+    return RouteMetrics(
+        observations=observations,
+        cross_entropy=cross_entropy / observations if observations else 0.0,
+        multiclass_brier=brier / observations if observations else 0.0,
+        top_one_accuracy=correct / observations if observations else 0.0,
     )
 
 

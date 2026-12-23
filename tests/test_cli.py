@@ -9,6 +9,9 @@ def test_cli_minimal_flow(tmp_path):
     session, _, _ = run_command(session, "dingque self p")
     session, output, _ = run_command(session, "ask limit=2 rollouts=3 horizon=2")
     assert "打" in output
+    session, strategy_output, _ = run_command(session, "strategy right")
+    assert "flexible=" in strategy_output
+    assert "fast=" in strategy_output
 
     path = tmp_path / "game.json"
     session, _, _ = run_command(session, f"save {path}")

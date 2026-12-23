@@ -35,6 +35,7 @@ HELP = """
   pass 玩家 hu              记录该玩家对最近弃牌没有胡
   ask [limit=5] [rollouts=60] [horizon=8]
   possession 玩家 牌       查看该玩家持有此牌数量的概率
+  strategy 玩家            查看该玩家当前策略模式后验
   state                     查看当前局面
   undo                      撤销上一事件
   save 路径 / load 路径
@@ -221,6 +222,19 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         else:
             distribution = session.inference.tile_possession(seat, tile)
             output = "  ".join(f"{amount}张={probability:.1%}" for amount, probability in distribution.items())
+    elif command == "strategy":
+        if len(args) != 1:
+            raise ValueError("用法：strategy 玩家")
+        seat = _seat(args[0])
+        probabilities = session.inference.strategy_probabilities(seat)
+        output = "  ".join(
+            f"{mode}={probability:.1%}"
+            for mode, probability in sorted(
+                probabilities.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+        )
     elif command == "state":
         output = _show_state(session)
     elif command == "undo":
