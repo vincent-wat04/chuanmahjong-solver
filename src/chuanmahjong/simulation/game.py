@@ -102,7 +102,12 @@ class GameSimulator:
             dealer=self.dealer,
             player_count=self.player_count,
         )
-        self.trace = GameTrace(observer=self.observer)
+        self.trace = GameTrace(
+            observer=self.observer,
+            player_count=self.player_count,
+            dealer=self.dealer,
+            initial_hand=tuple(sorted(self.hands[self.observer])),
+        )
 
     def _declare_dingque(self) -> None:
         for seat in self.seats:

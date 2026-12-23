@@ -1,0 +1,188 @@
+"""Tournament and posterior-quality evaluation utilities."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Callable
+
+from ..rules import seats_for
+from ..session import GameSession
+from .game import GameSimulator
+from .model import Agent, GameResult, GameTrace
+
+
+@dataclass(frozen=True)
+class HiddenHandMetrics:
+    observations: int
+    tile_count_mse: float
+    exact_count_log_loss: float
+    conditional_resets: int
+
+
+@dataclass(frozen=True)
+class CalibrationBin:
+    lower: float
+    upper: float
+    mean_probability: float
+    empirical_rate: float
+    count: int
+
+
+@dataclass
+class TournamentSummary:
+    games: int
+    player_count: int
+    winner_counts: Counter[str] = field(default_factory=Counter)
+    first_winner_counts: Counter[str] = field(default_factory=Counter)
+    unfinished_counts: Counter[str] = field(default_factory=Counter)
+    total_events: int = 0
+    total_wall_remaining: int = 0
+
+    @property
+    def average_events(self) -> float:
+        return self.total_events / self.games if self.games else 0.0
+
+    @property
+    def average_wall_remaining(self) -> float:
+        return self.total_wall_remaining / self.games if self.games else 0.0
+
+
+AgentFactory = Callable[[str, int], Agent]
+
+
+class TournamentRunner:
+    def __init__(
+        self,
+        agent_factory: AgentFactory,
+        *,
+        player_count: int = 4,
+        dealer: str = "self",
+        base_seed: int = 0,
+    ):
+        self.agent_factory = agent_factory
+        self.player_count = player_count
+        self.dealer = dealer
+        self.base_seed = base_seed
+
+    def run(self, games: int) -> tuple[TournamentSummary, list[GameResult]]:
+        if games <= 0:
+            raise ValueError("比赛局数必须为正数")
+        summary = TournamentSummary(games=games, player_count=self.player_count)
+        results: list[GameResult] = []
+        seats = seats_for(self.player_count)
+        for game_index in range(games):
+            seed = self.base_seed + game_index
+            agents = {
+                seat: self.agent_factory(seat, seed * 100 + seat_index)
+                for seat_index, seat in enumerate(seats)
+            }
+            result = GameSimulator(
+                agents,
+                player_count=self.player_count,
+                dealer=self.dealer,
+                seed=seed,
+            ).play()
+            results.append(result)
+            summary.winner_counts.update(result.winners)
+            if result.winners:
+                summary.first_winner_counts[result.winners[0]] += 1
+            summary.unfinished_counts.update(result.remaining_players)
+            summary.total_events += result.events
+            summary.total_wall_remaining += result.wall_remaining
+        return summary, results
+
+
+def evaluate_hidden_hand_posterior(
+    trace: GameTrace,
+    *,
+    particles: int = 400,
+    max_particles: int | None = None,
+    seed: int = 0,
+) -> HiddenHandMetrics:
+    """Replay public events and score inferred tile counts against ground truth."""
+    if not trace.initial_hand:
+        raise ValueError("轨迹缺少观察者初始手牌")
+    session = GameSession(
+        list(trace.initial_hand),
+        trace.dealer,
+        player_count=trace.player_count,
+        particles=particles,
+        max_particles=max_particles or particles * 4,
+        seed=seed,
+    )
+    squared_error = 0.0
+    exact_log_loss = 0.0
+    observations = 0
+    resets = 0
+
+    for observed, truth in zip(trace.observed, trace.truth, strict=True):
+        session.record(observed.event)
+        if session.last_warning:
+            resets += 1
+        for seat, true_hand in truth.hands.items():
+            if seat == trace.observer or seat not in session.inference.opponents:
+                continue
+            true_counts = Counter(true_hand)
+            for tile in range(27):
+                distribution = session.inference.tile_possession(seat, tile)
+                predicted = sum(amount * probability for amount, probability in distribution.items())
+                actual = true_counts[tile]
+                squared_error += (predicted - actual) ** 2
+                exact_probability = max(1e-12, distribution.get(actual, 0.0))
+                exact_log_loss -= math.log(exact_probability)
+                observations += 1
+
+    return HiddenHandMetrics(
+        observations=observations,
+        tile_count_mse=squared_error / observations if observations else 0.0,
+        exact_count_log_loss=exact_log_loss / observations if observations else 0.0,
+        conditional_resets=resets,
+    )
+
+
+def brier_score(probabilities: list[float], outcomes: list[bool]) -> float:
+    if len(probabilities) != len(outcomes) or not probabilities:
+        raise ValueError("概率和结果必须等长且非空")
+    return sum((probability - float(outcome)) ** 2 for probability, outcome in zip(probabilities, outcomes)) / len(outcomes)
+
+
+def binary_log_loss(probabilities: list[float], outcomes: list[bool]) -> float:
+    if len(probabilities) != len(outcomes) or not probabilities:
+        raise ValueError("概率和结果必须等长且非空")
+    total = 0.0
+    for probability, outcome in zip(probabilities, outcomes):
+        clipped = min(1 - 1e-12, max(1e-12, probability))
+        total -= math.log(clipped if outcome else 1 - clipped)
+    return total / len(outcomes)
+
+
+def calibration_curve(
+    probabilities: list[float],
+    outcomes: list[bool],
+    *,
+    bins: int = 10,
+) -> list[CalibrationBin]:
+    if len(probabilities) != len(outcomes) or not probabilities:
+        raise ValueError("概率和结果必须等长且非空")
+    if bins <= 0:
+        raise ValueError("分箱数量必须为正数")
+    grouped: list[list[tuple[float, bool]]] = [[] for _ in range(bins)]
+    for probability, outcome in zip(probabilities, outcomes):
+        index = min(bins - 1, max(0, int(probability * bins)))
+        grouped[index].append((probability, outcome))
+    result: list[CalibrationBin] = []
+    for index, values in enumerate(grouped):
+        if not values:
+            continue
+        result.append(
+            CalibrationBin(
+                lower=index / bins,
+                upper=(index + 1) / bins,
+                mean_probability=sum(value[0] for value in values) / len(values),
+                empirical_rate=sum(value[1] for value in values) / len(values),
+                count=len(values),
+            )
+        )
+    return result

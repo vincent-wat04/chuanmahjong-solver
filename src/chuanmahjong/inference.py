@@ -238,6 +238,8 @@ class ParticleFilter:
             if known_tile is None:
                 raise ValueError("己方摸牌必须已知")
             for particle in self.particles:
+                if particle.weight <= 0:
+                    continue
                 count = particle.wall.count(known_tile)
                 if not count:
                     particle.weight = 0.0
@@ -248,6 +250,8 @@ class ParticleFilter:
 
         # The drawn tile is hidden. Sampling it is the particle transition.
         for particle in self.particles:
+            if particle.weight <= 0:
+                continue
             if not particle.wall:
                 particle.weight = 0.0
                 continue
@@ -258,6 +262,8 @@ class ParticleFilter:
     def _observe_discard(self, player: str, tile: int, state: GameState) -> None:
         compatible = 0
         for particle in self.particles:
+            if particle.weight <= 0:
+                continue
             hand = particle.hands[player]
             if tile not in hand:
                 particle.weight = 0.0
@@ -274,6 +280,8 @@ class ParticleFilter:
     def _observe_remove(self, player: str, tile: int, amount: int) -> None:
         compatible = 0
         for particle in self.particles:
+            if particle.weight <= 0:
+                continue
             hand = particle.hands[player]
             if hand.count(tile) < amount:
                 particle.weight = 0.0
@@ -293,6 +301,8 @@ class ParticleFilter:
         ]
         winning_candidates = 0
         for particle in self.particles:
+            if particle.weight <= 0:
+                continue
             hand = particle.hands[player]
             winning_hand = hand + [tile]
             if not is_win(

@@ -7,6 +7,15 @@ from .agents import (
     RandomLegalAgent,
     RouteMixtureAgent,
 )
+from .evaluation import (
+    HiddenHandMetrics,
+    TournamentRunner,
+    TournamentSummary,
+    binary_log_loss,
+    brier_score,
+    calibration_curve,
+    evaluate_hidden_hand_posterior,
+)
 from .game import GameSimulator
 from .model import AgentView, GameResult, GameTrace
 
@@ -17,7 +26,14 @@ __all__ = [
     "GameResult",
     "GameSimulator",
     "GameTrace",
+    "HiddenHandMetrics",
     "LookaheadAgent",
     "RandomLegalAgent",
     "RouteMixtureAgent",
+    "TournamentRunner",
+    "TournamentSummary",
+    "binary_log_loss",
+    "brier_score",
+    "calibration_curve",
+    "evaluate_hidden_hand_posterior",
 ]

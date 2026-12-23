@@ -74,6 +74,9 @@ class GroundTruthFrame:
 @dataclass
 class GameTrace:
     observer: str
+    player_count: int = 4
+    dealer: str = "self"
+    initial_hand: tuple[int, ...] = ()
     observed: list[ObservedEvent] = field(default_factory=list)
     truth: list[GroundTruthFrame] = field(default_factory=list)
 
