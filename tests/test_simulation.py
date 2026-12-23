@@ -1,5 +1,6 @@
 from chuanmahjong.simulation import (
     EfficiencyAgent,
+    BayesianSolverAgent,
     GameSimulator,
     LookaheadAgent,
     RandomLegalAgent,
@@ -88,3 +89,21 @@ def test_route_agent_is_reproducible_for_same_seed_and_deal():
     assert [frame.strategies for frame in first.trace.truth] == [
         frame.strategies for frame in second.trace.truth
     ]
+
+
+def test_bayesian_solver_agent_runs_closed_loop():
+    smart_agents = {
+        "self": BayesianSolverAgent(
+            seed=30,
+            particles=100,
+            max_particles=300,
+            rollouts=2,
+            horizon=2,
+        ),
+        "right": RouteMixtureAgent(seed=31),
+        "left": EfficiencyAgent(seed=32),
+    }
+    result = GameSimulator(smart_agents, player_count=3, seed=33).play()
+    assert result.events > 0
+    assert smart_agents["self"].session is not None
+    assert len(smart_agents["self"].session.events) == result.events

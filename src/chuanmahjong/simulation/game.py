@@ -108,6 +108,15 @@ class GameSimulator:
             dealer=self.dealer,
             initial_hand=tuple(sorted(self.hands[self.observer])),
         )
+        for seat, agent in self.agents.items():
+            start_game = getattr(agent, "start_game", None)
+            if start_game is not None:
+                start_game(
+                    seat=seat,
+                    hand=tuple(sorted(self.hands[seat])),
+                    dealer=self.dealer,
+                    player_count=self.player_count,
+                )
 
     def _declare_dingque(self) -> None:
         for seat in self.seats:
@@ -153,6 +162,14 @@ class GameSimulator:
         if self.state.wall_remaining != len(self.wall):
             raise AssertionError("模拟牌墙与公开状态不一致")
         self.trace.append(observed_event, self.hands, self.wall, self.agents)
+        for seat, agent in self.agents.items():
+            observe_event = getattr(agent, "observe_event", None)
+            if observe_event is None:
+                continue
+            perspective_event = dict(event)
+            if event["type"] == "draw" and event["player"] != seat:
+                perspective_event["tile"] = None
+            observe_event(perspective_event)
 
     def _draw(self, seat: str) -> bool:
         if not self.wall:

@@ -7,6 +7,8 @@ import random
 from collections import Counter
 
 from ..hand import effective_tiles, steps_to_ready
+from ..session import GameSession
+from ..strategy import StrategyEngine
 from ..tiles import tile_suit, to_counts
 from .model import AgentView
 
@@ -324,3 +326,76 @@ class LookaheadAgent(EfficiencyAgent):
 
     def strategy_label(self) -> str:
         return "lookahead"
+
+
+class BayesianSolverAgent(EfficiencyAgent):
+    """Stateful self-seat agent that uses the live posterior and StrategyEngine."""
+
+    def __init__(
+        self,
+        seed: int = 0,
+        *,
+        particles: int = 300,
+        max_particles: int = 1200,
+        rollouts: int = 12,
+        horizon: int = 5,
+    ):
+        super().__init__(seed=seed)
+        self.particles = particles
+        self.max_particles = max_particles
+        self.rollouts = rollouts
+        self.horizon = horizon
+        self.session: GameSession | None = None
+
+    def start_game(
+        self,
+        *,
+        seat: str,
+        hand: tuple[int, ...],
+        dealer: str,
+        player_count: int,
+    ) -> None:
+        if seat != "self":
+            raise ValueError("BayesianSolverAgent 当前只支持 self 观察座位")
+        self.session = GameSession(
+            list(hand),
+            dealer,
+            player_count=player_count,
+            particles=self.particles,
+            max_particles=self.max_particles,
+            seed=self.random.randrange(1 << 30),
+        )
+
+    def observe_event(self, event: dict) -> None:
+        if self.session is None:
+            raise RuntimeError("Agent 尚未初始化对局")
+        self.session.record(event)
+
+    def choose_discard(self, view: AgentView) -> int:
+        if self.session is None:
+            return super().choose_discard(view)
+        engine = StrategyEngine(self.session.inference, seed=self.random.randrange(1 << 30))
+        recommendations = engine.recommend_discards(
+            self.session.state,
+            rollout_count=self.rollouts,
+            horizon=self.horizon,
+        )
+        return recommendations[0].tile
+
+    def choose_response(
+        self,
+        view: AgentView,
+        tile: int,
+        source: str,
+        legal_actions: tuple[str, ...],
+    ) -> str:
+        if "hu" in legal_actions:
+            return "hu"
+        # Keep calls conservative until call EV is integrated into StrategyEngine.
+        return "pass"
+
+    def choose_concealed_gang(self, view: AgentView, candidates: tuple[int, ...]) -> int | None:
+        return None
+
+    def strategy_label(self) -> str:
+        return "bayesian_solver"

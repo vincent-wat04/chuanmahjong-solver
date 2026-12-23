@@ -2,6 +2,7 @@
 
 from .agents import (
     BaseAgent,
+    BayesianSolverAgent,
     EfficiencyAgent,
     LookaheadAgent,
     RandomLegalAgent,
@@ -27,6 +28,7 @@ __all__ = [
     "AgentView",
     "ActionPredictionMetrics",
     "BaseAgent",
+    "BayesianSolverAgent",
     "EfficiencyAgent",
     "GameResult",
     "GameSimulator",
