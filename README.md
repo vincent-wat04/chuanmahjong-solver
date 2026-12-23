@@ -1,6 +1,6 @@
 # 川麻 Solver（CLI）
 
-第一版川麻逻辑验证器：精确计算己方手牌，用粒子过滤近似推断对手暗牌，再综合牌效率和点炮风险推荐弃牌。
+川麻逻辑、对手推断和模拟评估工具：精确计算己方手牌，用 Rao-Blackwellized 粒子过滤联合推断对手暗牌与策略模式，并通过信息隔离的智能 Agent 比赛验证升级效果。
 
 ## “距离听牌还差几步”是什么
 
@@ -80,6 +80,8 @@ discard opposite 1m slot=3
 ```text
 draw self 8m
 ask
+strategy right
+layout right
 ```
 
 保存、恢复和撤销：
@@ -120,9 +122,21 @@ load game-001.json
 
 CLI 显示的是重采样前的有效样本量、存活率以及重采样后的不同状态数。重采样复制出来的相同粒子不会再被误报为独立信息。
 
+### 联合手牌与策略后验
+
+每个粒子表示一种隐藏手牌和牌墙分配，粒子权重近似 `P(H | observations)`。粒子内部为每个对手完整保存 `flexible`、`fast`、三门清一色、七对、碰碰胡和防守模式的概率向量，近似 `P(Z | H, observations)`，而不是给粒子随机指定单一路线。
+
+观察到动作后，程序先按每个策略专家计算动作似然，再用全概率公式得到粒子的边际似然：
+
+```text
+P(action | H) = Σz P(action | H, Z=z) P(Z=z | H)
+```
+
+该边际似然更新粒子权重；同一次动作也用贝叶斯公式更新粒子内部策略概率。碰牌会把七对概率降到接近零，过胡会相对提升仍有大牌升级空间的模式。使用 `strategy 玩家` 查看全局策略后验。
+
 ### 位置数据
 
-`draw ... insert=g5` 和 `discard ... slot=11` 已写入事件日志，但 0.2 版尚未把位置用于概率加权。需要先积累同一玩家的排序习惯，否则位置很容易制造虚假确定性。
+`draw ... insert=g5` 和 `discard ... slot=11` 现在会进入独立的位置似然模型。模型维护六种花色顺序、升降序和随机理牌假设，并用降温后的似然更新粒子，避免一次位置观察错误就排除真实手牌。使用 `layout 玩家` 查看理牌模式后验。
 
 ### 当前搜索
 
@@ -134,7 +148,40 @@ CLI 显示的是重采样前的有效样本量、存活率以及重采样后的�
 4. 对未来若干次己方摸牌进行进攻模拟；
 5. 组合成可解释排名。
 
-当前模拟会近似扣除其他在局玩家每轮消耗的摸牌，但还不是完整的信息集 MCTS，也没有模拟对手中途胡牌退出。输出属于决策辅助，不是数学上的必胜解。
+当前模拟会近似扣除其他在局玩家每轮消耗的摸牌，但还不是完整的信息集 MCTS。输出属于决策辅助，不是数学上的必胜解。
+
+## 模拟与升级评估
+
+`chuanmahjong.simulation` 提供完整的三人/四人摸打、定缺、碰杠、过胡、一炮多响和血战流程。每个 Agent 只能收到自己的暗牌和公开信息；`GroundTruthTrace` 另行保存真实暗牌、牌墙和策略标签，避免测试时信息泄漏。
+
+内置 Agent：
+
+- `RandomLegalAgent`：合法随机基线；
+- `EfficiencyAgent`：独立的整手牌效率基线；
+- `RouteMixtureAgent`：带真实动态策略标签的混合路线 Agent；
+- `LookaheadAgent`：不复用推断专家公式的随机前瞻 Agent；
+- `BayesianSolverAgent`：闭环使用实时后验和当前决策器。
+
+运行可复现 benchmark：
+
+```bash
+chuanmj-benchmark --games 5 --particles 200 --seed 900 --metric-events 30
+```
+
+或：
+
+```bash
+PYTHONPATH=src python -m chuanmahjong.simulation.benchmark --games 5
+```
+
+报告包含：
+
+- 隐藏牌数量均方误差和精确数量 log loss；
+- 策略模式交叉熵、Brier score 和 Top-1；
+- 下一弃牌负对数似然、Top-1 和 Top-3；
+- 相同发牌种子下效率基线与 Bayesian solver 的胡牌率和头游率。
+
+模拟 Agent 和推断模型并不完全共享决策公式；Lookahead Agent 用于检查模型失配下的表现，避免模型仅在“自己生成的数据”上证明自己。
 
 ## 测试
 

@@ -268,7 +268,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
 
 
 def main() -> None:
-    print("川麻 Solver 0.2。输入 help 查看命令。")
+    print("川麻 Solver 0.3。输入 help 查看命令。")
     session: GameSession | None = None
     while True:
         try:
