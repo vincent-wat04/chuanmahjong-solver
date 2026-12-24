@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import math
 import random
 from collections import Counter
@@ -10,6 +9,7 @@ from dataclasses import dataclass, field
 
 from .hand import effective_tiles, hand_labels, is_win, steps_to_ready
 from .inference import ParticleFilter
+from .rollout import PosteriorRolloutEngine, RolloutConfig
 from .rules import GameState
 from .tiles import format_tile, tile_suit
 
@@ -22,6 +22,8 @@ class Recommendation:
     effective: dict[int, float]
     completion_probability: float
     completion_standard_error: float
+    expected_net_score: float
+    worst_quintile_score: float
     mean_win_turn: float | None
     risk: dict
     labels: list[str] = field(default_factory=list)
@@ -94,7 +96,7 @@ class StrategyEngine:
                     "per_player": {},
                 }
             )
-            completion, completion_se, mean_turn = self._offense_rollout(
+            completion, completion_se, mean_turn, expected_net, worst_quintile = self._offense_rollout(
                 after,
                 state,
                 discarded_tile=tile,
@@ -110,6 +112,8 @@ class StrategyEngine:
                 -100.0 * ready_distance
                 + 1.7 * sum(effective.values())
                 + 35.0 * completion
+                + 8.0 * expected_net
+                + 2.0 * worst_quintile
                 + fan_bonus
                 - 120.0 * risk["any_win"]
                 - 25.0 * risk["multi_ron"]
@@ -121,6 +125,7 @@ class StrategyEngine:
                 f"有效牌 {len(effective)} 种，预计牌墙中 {sum(effective.values()):.1f} 张",
                 f"未来 {horizon} 次己方摸牌内成牌率约 {completion:.1%}（95% 采样误差约 ±{1.96 * completion_se:.1%}）",
                 f"每条模拟最多显式生成 {opponent_action_limit} 次策略条件对手行动",
+                f"模拟预计净分 {expected_net:+.2f}，最差 20% 平均 {worst_quintile:+.2f}",
             ]
             if player.dingque and tile_suit(tile) == player.dingque:
                 left = sum(1 for value in after if tile_suit(value) == player.dingque)
@@ -138,6 +143,8 @@ class StrategyEngine:
                     effective=effective,
                     completion_probability=completion,
                     completion_standard_error=completion_se,
+                    expected_net_score=expected_net,
+                    worst_quintile_score=worst_quintile,
                     mean_win_turn=mean_turn,
                     risk=risk,
                     labels=labels,
@@ -158,144 +165,38 @@ class StrategyEngine:
         horizon: int,
         opponent_action_limit: int,
         rollout_seeds: list[int],
-    ) -> tuple[float, float, float | None]:
-        if rollout_count <= 0:
-            return 0.0, 0.0, None
-        player = state.own
-        wins: list[int] = []
-        particles = self.particle_filter.particles if self.particle_filter else None
-        weights = [particle.weight for particle in particles] if particles else None
-
+    ) -> tuple[float, float, float | None, float, float]:
+        if rollout_count <= 0 or self.particle_filter is None:
+            return 0.0, 0.0, None, 0.0, 0.0
+        particles = self.particle_filter.particles
+        weights = [particle.weight for particle in particles]
+        rollout_engine = PosteriorRolloutEngine(self.particle_filter)
+        outcomes = []
         for rollout_index in range(rollout_count):
             rng = random.Random(rollout_seeds[rollout_index])
-            hand = initial_hand.copy()
-            sim_state = copy.deepcopy(state)
-            sim_state.apply({"type": "discard", "player": "self", "tile": discarded_tile})
-            opponent_actions = 0
-
-            if particles:
-                particle = rng.choices(particles, weights=weights, k=1)[0]
-                wall = particle.wall.copy()
-                opponent_hands = {
-                    seat: concealed.copy()
-                    for seat, concealed in particle.hands.items()
-                }
-                routes = {
-                    seat: probabilities.copy()
-                    for seat, probabilities in particle.strategies.items()
-                }
-            else:
-                wall = []
-                for tile, amount in enumerate(state.unknown_counts()):
-                    wall.extend([tile] * amount)
-                opponent_hands = {}
-                routes = {}
-            rng.shuffle(wall)
-            won = False
-
-            for turn in range(1, horizon + 1):
-                for seat in sim_state.seats:
-                    if seat == "self" or not sim_state.players[seat].active:
-                        continue
-                    if not wall:
-                        break
-                    if not particles or seat not in opponent_hands:
-                        wall.pop()
-                        continue
-
-                    drawn = wall.pop()
-                    opponent_hands[seat].append(drawn)
-                    sim_state.apply({"type": "draw", "player": seat, "tile": None})
-                    opponent_player = sim_state.players[seat]
-                    route_prior = self.particle_filter.strategy_model.predict(
-                        routes.get(seat),
-                        opponent_hands[seat],
-                        sim_state,
-                        seat,
-                    )
-                    routes[seat] = route_prior
-
-                    if is_win(
-                        opponent_hands[seat],
-                        opponent_player.open_meld_count,
-                        opponent_player.dingque,
-                    ):
-                        route_values = self.particle_filter.strategy_model.route_values(
-                            opponent_hands[seat], sim_state, seat
-                        )
-                        pass_likelihoods = self.particle_filter.strategy_model.pass_hu_likelihoods(
-                            can_win=True,
-                            future_value=max(route_values.values()),
-                            route_values=route_values,
-                        )
-                        pass_probability = sum(
-                            route_prior.get(mode, 0.0) * probability
-                            for mode, probability in pass_likelihoods.items()
-                        )
-                        if rng.random() >= pass_probability:
-                            sim_state.apply({"type": "hu", "player": seat})
-                            continue
-
-                    if opponent_actions < opponent_action_limit:
-                        distribution = self.particle_filter.discard_distribution_for_hand(
-                            opponent_hands[seat],
-                            sim_state,
-                            seat,
-                            route_prior,
-                        )
-                        discarded = rng.choices(
-                            list(distribution),
-                            weights=list(distribution.values()),
-                            k=1,
-                        )[0]
-                        _, route_posterior = self.particle_filter._discard_likelihood_and_routes(
-                            opponent_hands[seat],
-                            discarded,
-                            sim_state,
-                            seat,
-                            route_prior,
-                        )
-                        routes[seat] = route_posterior
-                        opponent_actions += 1
-                    else:
-                        discarded = self._legal_rollout_discard(
-                            opponent_hands[seat],
-                            opponent_player.dingque,
-                            rng,
-                        )
-                    opponent_hands[seat].remove(discarded)
-                    sim_state.apply({"type": "discard", "player": seat, "tile": discarded})
-                    if sim_state.own.active and is_win(
-                        hand + [discarded],
-                        player.open_meld_count,
-                        player.dingque,
-                    ):
-                        wins.append(turn)
-                        won = True
-                        break
-                if won or not wall or not sim_state.own.active:
-                    break
-
-                drawn = wall.pop()
-                hand.append(drawn)
-                sim_state.apply({"type": "draw", "player": "self", "tile": drawn})
-                if is_win(hand, player.open_meld_count, player.dingque):
-                    wins.append(turn)
-                    won = True
-                    break
-                discard = self._simulation_discard(
-                    hand,
-                    player.open_meld_count,
-                    player.dingque,
-                    wall,
+            particle = rng.choices(particles, weights=weights, k=1)[0]
+            outcomes.append(
+                rollout_engine.simulate_candidate(
+                    state,
+                    initial_hand,
+                    discarded_tile,
+                    particle,
+                    seed=rollout_seeds[rollout_index],
+                    config=RolloutConfig(
+                        horizon=horizon,
+                        opponent_action_limit=opponent_action_limit,
+                    ),
                 )
-                hand.remove(discard)
-                sim_state.apply({"type": "discard", "player": "self", "tile": discard})
-
+            )
+        wins = [outcome.win_turn for outcome in outcomes if outcome.won and outcome.win_turn is not None]
         probability = len(wins) / rollout_count
         standard_error = math.sqrt(probability * (1 - probability) / rollout_count)
         mean_turn = sum(wins) / len(wins) if wins else None
-        return probability, standard_error, mean_turn
+        scores = [outcome.net_score for outcome in outcomes]
+        expected_net = sum(scores) / len(scores)
+        tail_count = max(1, math.ceil(len(scores) * 0.20))
+        worst_quintile = sum(sorted(scores)[:tail_count]) / tail_count
+        return probability, standard_error, mean_turn, expected_net, worst_quintile
 
     @staticmethod
     def _legal_rollout_discard(
