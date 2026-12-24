@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Sequence
 
-from .tiles import SUITS, tile_suit
+from .tiles import tile_suit
 
 
 @dataclass(frozen=True)

@@ -150,11 +150,19 @@ P(action | H) = Σz P(action | H, Z=z) P(Z=z | H)
 6. 使用同一组 rollout 随机种子比较所有己方候选，降低候选间模拟噪声；
 7. 组合成可解释排名。
 
-默认每个候选运行 60 条轨迹、观察未来 8 次己方摸牌；每条轨迹最多显式生成 6 次策略条件对手行动，之后使用合法随机行动控制成本。三人模式最多模拟两名对手，四人模式最多三名。CLI 可设置：
+默认每个候选运行 60 条轨迹、观察未来 8 次己方摸牌；每条轨迹最多显式生成 6 次策略条件对手行动，之后使用合法随机行动控制成本。三人模式最多模拟两名对手，四人模式最多三名。固定预算：
 
 ```text
 ask rollouts=200 horizon=8 opponent_actions=12
 ```
+
+自适应预算会先给所有候选少量轨迹，只给置信区间重叠的领先候选追加计算：
+
+```text
+ask adaptive=true rollouts=50 batch=50 max_rollouts=1000 horizon=8 opponent_actions=12
+```
+
+rollout 使用独立的 `PosteriorRolloutEngine`，并按可配置川麻规则结算普通胡、清一色、七对、龙七对、碰碰胡、金钩钓、自摸、杠、花猪和查叫。候选行动按预计净分和最差 20% 收益排序；模拟优势未超过 95% 不确定区间时，回退到牌效率基线。
 
 成牌率的蒙特卡洛标准误差按 `sqrt(p(1-p)/N)` 输出。60 条轨迹在最坏的 `p=50%` 附近标准误差约 6.45 个百分点，95% 采样误差约 ±12.7 个百分点；200 条约 ±6.9 个百分点。输出属于决策辅助，不是数学上的必胜解。
 
@@ -188,11 +196,23 @@ PYTHONPATH=src python -m chuanmahjong.simulation.benchmark --games 5
 - 策略模式交叉熵、Brier score 和 Top-1；
 - 下一弃牌负对数似然、Top-1 和 Top-3；
 - 使用同一隐藏手牌后验的随机合法行动基线，以及知道真实手牌的 oracle 随机合法基线；
-- 相同发牌种子下效率基线与 Bayesian solver 的胡牌率、头游率和每局点炮次数。
+- 胡牌率、头游率、点炮、平均净分和最差 20% 净分；
+- Bayesian 减 Efficiency 的成对净分差和 bootstrap 95% 区间。
 
-20 局、每局前 12 个评估事件的初步结果中，策略模型下一弃牌 NLL 为 `2.925`，同一隐藏手牌后验上的随机合法基线为 `2.941`，对应实际弃牌几何平均概率约提高 `exp(2.941-2.925)-1 ≈ 1.6%`。知道真实手牌的 oracle 随机合法基线为 `0.950`，说明当前主要误差仍来自隐藏手牌不确定性，而不是策略分类本身。该样本量只用于验证管线，不能作为实战优势结论。
+最近一轮 20 局、12-rollout 的机制诊断中，Efficiency/Bayesian 胡牌率均为 95%，头游率为 60%/55%，平均净分为 `0.65/0.25`，成对净分差为 `-0.40`，95% 区间 `[-1.60, 0.35]`。区间包含零，因此不能认定 Bayesian 更差或更好。该结果暴露出隐藏手牌误差和短 horizon rollout 仍主导决策，代码会保留牌效率置信区间保护，不把预测提升直接宣称为收益提升。
 
 模拟 Agent 和推断模型并不完全共享决策公式；Lookahead Agent 用于检查模型失配下的表现，避免模型仅在“自己生成的数据”上证明自己。
+
+## 离线推断与校准
+
+- `hmm.py`：经过完整路径枚举验证的 forward、backward、smoothed posterior 和 Viterbi；
+- `strategy_smoothing.py`：在模拟真实手牌轨迹上对策略模式做离线 smoothing；
+- `particle_smoothing.py`：记录粒子祖先并支持 ancestor tracing 和 FFBSi 风格后向采样；
+- `templates.py`：精确枚举胡牌模板，计算多元超几何先验，并生成条件胡牌粒子；
+- `calibration.py`：严格分离训练/验证轨迹，按策略交叉熵或下一弃牌 NLL 选择参数；
+- `simulation/oracle.py`：用共同未来随机数计算候选行动 oracle value 和 decision regret。
+
+这些 smoothing 工具只用于离线复盘和参数校准，实时 CLI 决策仍只使用截至当前事件的 forward posterior。
 
 ## 测试
 

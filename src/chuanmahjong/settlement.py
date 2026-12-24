@@ -6,10 +6,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from .hand import effective_tiles, is_win, steps_to_ready
+from .hand import effective_tiles, steps_to_ready
 from .rules import GameState
 from .scoring import PatternResult, recognize_patterns
-from .tiles import tile_suit, to_counts
+from .tiles import tile_suit
 
 
 @dataclass(frozen=True)
