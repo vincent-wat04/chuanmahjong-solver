@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 
 from .hand import effective_tiles, hand_labels, is_win, steps_to_ready
 from .inference import ParticleFilter
-from .rollout import PosteriorRolloutEngine, RolloutConfig
+from .rollout import (
+    AdaptiveRolloutAllocator,
+    AdaptiveRolloutBudget,
+    PosteriorRolloutEngine,
+    RolloutConfig,
+)
 from .rules import GameState
 from .tiles import format_tile, tile_suit
 
@@ -152,6 +157,77 @@ class StrategyEngine:
                 )
             )
 
+        recommendations.sort(key=lambda item: item.score, reverse=True)
+        return recommendations
+
+    def recommend_discards_adaptive(
+        self,
+        state: GameState,
+        *,
+        budget: AdaptiveRolloutBudget | None = None,
+        horizon: int = 8,
+        opponent_action_limit: int = 6,
+    ) -> list[Recommendation]:
+        if self.particle_filter is None:
+            return self.recommend_discards(state, rollout_count=0, horizon=horizon)
+        budget = budget or AdaptiveRolloutBudget()
+        recommendations = self.recommend_discards(
+            state,
+            rollout_count=0,
+            horizon=horizon,
+            opponent_action_limit=opponent_action_limit,
+        )
+        by_tile = {item.tile: item for item in recommendations}
+        rollout_engine = PosteriorRolloutEngine(self.particle_filter)
+        particles = self.particle_filter.particles
+        weights = [particle.weight for particle in particles]
+
+        def simulate(action: int, rollout_seed: int):
+            rng = random.Random(rollout_seed)
+            particle = rng.choices(particles, weights=weights, k=1)[0]
+            hand = state.own.hand.copy()
+            hand.remove(action)
+            return rollout_engine.simulate_candidate(
+                state,
+                hand,
+                action,
+                particle,
+                seed=rollout_seed,
+                config=RolloutConfig(
+                    horizon=horizon,
+                    opponent_action_limit=opponent_action_limit,
+                ),
+            )
+
+        allocator = AdaptiveRolloutAllocator(
+            budget,
+            seed=self.random.randrange(1 << 30),
+        )
+        stats = allocator.evaluate(list(by_tile), simulate)
+        for tile, item in by_tile.items():
+            result = stats[tile]
+            probability = result.win_probability
+            probability_se = math.sqrt(
+                probability * (1 - probability) / result.samples
+            )
+            scores = [outcome.net_score for outcome in result.outcomes]
+            tail_count = max(1, math.ceil(len(scores) * 0.20))
+            worst = sum(sorted(scores)[:tail_count]) / tail_count
+            wins = [
+                outcome.win_turn
+                for outcome in result.outcomes
+                if outcome.won and outcome.win_turn is not None
+            ]
+            item.score += 35.0 * probability + 8.0 * result.mean_score + 2.0 * worst
+            item.completion_probability = probability
+            item.completion_standard_error = probability_se
+            item.expected_net_score = result.mean_score
+            item.worst_quintile_score = worst
+            item.mean_win_turn = sum(wins) / len(wins) if wins else None
+            item.reasons.append(
+                f"自适应模拟 {result.samples} 次，净分 95% CI "
+                f"[{result.confidence_interval()[0]:+.2f}, {result.confidence_interval()[1]:+.2f}]"
+            )
         recommendations.sort(key=lambda item: item.score, reverse=True)
         return recommendations
 

@@ -6,6 +6,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from .rollout import AdaptiveRolloutBudget
 from .session import GameSession
 from .strategy import StrategyEngine, format_recommendations
 from .tiles import SUIT_NAMES, format_tile, format_tiles, parse_tile, parse_tiles
@@ -33,7 +34,7 @@ HELP = """
   gang 玩家 牌 ming|an|add [来源玩家]
   hu 玩家 [牌]
   pass 玩家 hu              记录该玩家对最近弃牌没有胡
-  ask [limit=5] [rollouts=60] [horizon=8] [opponent_actions=6]
+  ask [limit=5] [adaptive=true] [rollouts=60] [max_rollouts=1000] [horizon=8] [opponent_actions=6]
   possession 玩家 牌       查看该玩家持有此牌数量的概率
   strategy 玩家            查看该玩家当前策略模式后验
   layout 玩家              查看该玩家理牌顺序后验
@@ -207,12 +208,26 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
     elif command == "ask":
         _, options = _options(args)
         engine = StrategyEngine(session.inference)
-        recommendations = engine.recommend_discards(
-            session.state,
-            rollout_count=int(options.get("rollouts", "60")),
-            horizon=int(options.get("horizon", "8")),
-            opponent_action_limit=int(options.get("opponent_actions", "6")),
-        )
+        horizon = int(options.get("horizon", "8"))
+        opponent_actions = int(options.get("opponent_actions", "6"))
+        if options.get("adaptive", "false").lower() in {"1", "true", "yes"}:
+            recommendations = engine.recommend_discards_adaptive(
+                session.state,
+                budget=AdaptiveRolloutBudget(
+                    initial_per_action=int(options.get("rollouts", "50")),
+                    batch_size=int(options.get("batch", "50")),
+                    max_per_action=int(options.get("max_rollouts", "1000")),
+                ),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+            )
+        else:
+            recommendations = engine.recommend_discards(
+                session.state,
+                rollout_count=int(options.get("rollouts", "60")),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+            )
         output = format_recommendations(recommendations, int(options.get("limit", "5")))
     elif command == "possession":
         if len(args) != 2:

@@ -5,7 +5,8 @@ from __future__ import annotations
 import copy
 import random
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable
 
 from .hand import effective_tiles, is_win, steps_to_ready
 from .inference import Particle, ParticleFilter
@@ -281,3 +282,110 @@ class PosteriorRolloutEngine:
             )
             ranked.append((distance, -sum(useful.values()), tile))
         return min(ranked)[2]
+
+
+@dataclass
+class CandidateRolloutStats:
+    action: int
+    outcomes: list[RolloutOutcome] = field(default_factory=list)
+
+    @property
+    def samples(self) -> int:
+        return len(self.outcomes)
+
+    @property
+    def mean_score(self) -> float:
+        return sum(outcome.net_score for outcome in self.outcomes) / self.samples if self.samples else 0.0
+
+    @property
+    def score_standard_error(self) -> float:
+        if self.samples < 2:
+            return float("inf")
+        mean = self.mean_score
+        variance = sum((outcome.net_score - mean) ** 2 for outcome in self.outcomes) / (self.samples - 1)
+        return (variance / self.samples) ** 0.5
+
+    @property
+    def win_probability(self) -> float:
+        return sum(outcome.won for outcome in self.outcomes) / self.samples if self.samples else 0.0
+
+    def confidence_interval(self, z: float = 1.96) -> tuple[float, float]:
+        error = z * self.score_standard_error
+        return self.mean_score - error, self.mean_score + error
+
+
+@dataclass(frozen=True)
+class AdaptiveRolloutBudget:
+    initial_per_action: int = 50
+    batch_size: int = 50
+    max_per_action: int = 1000
+    confidence_z: float = 1.96
+
+
+class AdaptiveRolloutAllocator:
+    """Allocate common-random-number rollouts until leading score CIs separate."""
+
+    def __init__(self, budget: AdaptiveRolloutBudget, seed: int = 0):
+        if budget.initial_per_action <= 0 or budget.batch_size <= 0:
+            raise ValueError("rollout 初始数量和批次必须为正数")
+        if budget.max_per_action < budget.initial_per_action:
+            raise ValueError("最大 rollout 数不能小于初始数量")
+        self.budget = budget
+        self.random = random.Random(seed)
+
+    def evaluate(
+        self,
+        actions: list[int],
+        simulator: Callable[[int, int], RolloutOutcome],
+    ) -> dict[int, CandidateRolloutStats]:
+        stats = {action: CandidateRolloutStats(action) for action in actions}
+        seeds: list[int] = []
+
+        def ensure_seed_count(count: int) -> None:
+            while len(seeds) < count:
+                seeds.append(self.random.randrange(1 << 63))
+
+        ensure_seed_count(self.budget.initial_per_action)
+        for action in actions:
+            stats[action].outcomes.extend(
+                simulator(action, seed)
+                for seed in seeds[: self.budget.initial_per_action]
+            )
+
+        while True:
+            ranked = sorted(stats.values(), key=lambda item: item.mean_score, reverse=True)
+            if len(ranked) < 2:
+                break
+            leader, runner_up = ranked[:2]
+            leader_low, _ = leader.confidence_interval(self.budget.confidence_z)
+            _, runner_high = runner_up.confidence_interval(self.budget.confidence_z)
+            if leader_low > runner_high:
+                break
+            contenders = [
+                item
+                for item in ranked
+                if item.confidence_interval(self.budget.confidence_z)[1] >= leader_low
+                and item.samples < self.budget.max_per_action
+            ]
+            if not contenders:
+                break
+            old_count = min(item.samples for item in contenders)
+            new_count = min(
+                self.budget.max_per_action,
+                old_count + self.budget.batch_size,
+            )
+            ensure_seed_count(new_count)
+            progressed = False
+            for item in contenders:
+                start = item.samples
+                if start >= self.budget.max_per_action:
+                    continue
+                end = min(new_count, self.budget.max_per_action)
+                item.outcomes.extend(
+                    simulator(item.action, seed)
+                    for seed in seeds[start:end]
+                )
+                progressed = progressed or end > start
+            if not progressed:
+                break
+        return stats
