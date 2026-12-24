@@ -86,6 +86,13 @@ class Particle:
         )
 
 
+@dataclass(frozen=True)
+class ParticleHistoryFrame:
+    event: str
+    particles: tuple[Particle, ...]
+    ancestors: tuple[int, ...]
+
+
 @dataclass
 class InferenceDiagnostics:
     event: str = "init"
@@ -108,6 +115,7 @@ class ParticleFilter:
         size: int = 1500,
         seed: int = 0,
         max_size: int | None = None,
+        record_history: bool = False,
     ):
         if size < 100:
             raise ValueError("粒子数量至少为 100")
@@ -121,6 +129,9 @@ class ParticleFilter:
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
         self._observation_hits: int | None = None
+        self.record_history = record_history
+        self.history_frames: list[ParticleHistoryFrame] = []
+        self._last_ancestors: tuple[int, ...] = ()
         self.last_diagnostics = InferenceDiagnostics()
         self.reset_from_state(state)
 
@@ -197,6 +208,9 @@ class ParticleFilter:
             unique_after=unique,
             target_count=target,
         )
+        if self.record_history:
+            self.history_frames = []
+            self._append_history("conditional-reset" if event else "init", tuple(range(target)))
 
     def observe(
         self,
@@ -262,6 +276,7 @@ class ParticleFilter:
             self._resample(target, event, post_state or state)
         else:
             self.size = len(self.particles)
+            self._last_ancestors = tuple(range(len(self.particles)))
 
         unique_after = self.unique_particle_count()
         self.last_diagnostics = InferenceDiagnostics(
@@ -275,6 +290,8 @@ class ParticleFilter:
             target_count=target,
             observation_hits=self._observation_hits,
         )
+        if self.record_history:
+            self._append_history(kind, self._last_ancestors)
 
     def _observe_draw(
         self,
@@ -687,6 +704,7 @@ class ParticleFilter:
         step = 1.0 / target_size
         cursor = self.random.random() * step
         selected: list[Particle] = []
+        ancestors: list[int] = []
         source = 0
         for _ in range(target_size):
             while source < len(self.particles) - 1 and cursor > cumulative[source]:
@@ -694,6 +712,7 @@ class ParticleFilter:
             clone = self.particles[source].clone()
             clone.weight = step
             selected.append(clone)
+            ancestors.append(source)
             cursor += step
 
         # Duplicates carry no new information. Move duplicate copies through
@@ -708,6 +727,16 @@ class ParticleFilter:
 
         self.particles = selected
         self.size = target_size
+        self._last_ancestors = tuple(ancestors)
+
+    def _append_history(self, event: str, ancestors: tuple[int, ...]) -> None:
+        self.history_frames.append(
+            ParticleHistoryFrame(
+                event=event,
+                particles=tuple(particle.clone() for particle in self.particles),
+                ancestors=ancestors,
+            )
+        )
 
     def _rejuvenate_particle(
         self,
