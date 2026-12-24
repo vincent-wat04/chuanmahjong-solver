@@ -468,6 +468,26 @@ class ParticleFilter:
             golden_hook_route,
         )
 
+    def discard_mode_likelihoods(
+        self,
+        hand: list[int],
+        observed: int,
+        state: GameState,
+        seat: str,
+    ) -> dict[str, float]:
+        uniform = {mode: 1 / len(STRATEGY_MODES) for mode in STRATEGY_MODES}
+        marginal, posterior = self._discard_likelihood_and_routes(
+            hand,
+            observed,
+            state,
+            seat,
+            uniform,
+        )
+        return {
+            mode: posterior[mode] * marginal / uniform[mode]
+            for mode in STRATEGY_MODES
+        }
+
     def _discard_likelihood(
         self,
         hand: list[int],

@@ -102,13 +102,7 @@ class StrategyPosteriorModel:
             return 1e-12, self._normalize(prior)
         return marginal, {mode: value / marginal for mode, value in joint.items()}
 
-    def condition_on_call(
-        self,
-        prior: dict[str, float],
-        *,
-        tile: int,
-        call: str,
-    ) -> dict[str, float]:
+    def call_likelihoods(self, *, tile: int, call: str) -> dict[str, float]:
         likelihoods: dict[str, float] = {}
         for mode in STRATEGY_MODES:
             value = 0.25
@@ -125,7 +119,19 @@ class StrategyPosteriorModel:
             if call == "gang" and mode == "all_pongs":
                 value = 0.98
             likelihoods[mode] = value
-        return self.update_from_action(prior, likelihoods)[1]
+        return likelihoods
+
+    def condition_on_call(
+        self,
+        prior: dict[str, float],
+        *,
+        tile: int,
+        call: str,
+    ) -> dict[str, float]:
+        return self.update_from_action(
+            prior,
+            self.call_likelihoods(tile=tile, call=call),
+        )[1]
 
     def pass_hu_likelihoods(
         self,
