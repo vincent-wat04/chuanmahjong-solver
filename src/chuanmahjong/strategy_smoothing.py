@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from .hand import is_win
 from .hmm import forward_backward
-from .opponent_model import STRATEGY_MODES
+from .opponent_model import STRATEGY_MODES, StrategyPosteriorModel
 from .session import GameSession
 from .simulation.model import GameTrace
 
@@ -29,6 +29,8 @@ def smooth_strategy_trace(
     *,
     particles: int = 100,
     seed: int = 0,
+    strategy_model: StrategyPosteriorModel | None = None,
+    max_actions: int | None = None,
 ) -> StrategySmoothingResult:
     if target_seat == trace.observer:
         raise ValueError("离线策略平滑目标必须是对手")
@@ -40,7 +42,8 @@ def smooth_strategy_trace(
         max_particles=particles * 3,
         seed=seed,
     )
-    model = session.inference.strategy_model
+    model = strategy_model or session.inference.strategy_model
+    session.inference.strategy_model = model
     event_indices: list[int] = []
     labels: list[str] = []
     hand_priors: list[dict[str, float]] = []
@@ -64,6 +67,8 @@ def smooth_strategy_trace(
             hand_priors.append(hand_prior)
             emission_maps.append(likelihoods)
         session.record(event)
+        if max_actions is not None and len(event_indices) >= max_actions:
+            break
 
     if not event_indices:
         return StrategySmoothingResult((), (), (), (), (), 0.0, 0.0)
