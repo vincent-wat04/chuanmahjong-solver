@@ -16,6 +16,11 @@ from .opponent_model import (
     StrategyPosteriorModel,
 )
 from .rules import GameState
+from .templates import (
+    feasible_winning_templates,
+    sample_conditional_template,
+    template_prior_probability,
+)
 from .tiles import from_counts, tile_rank, tile_suit, to_counts
 
 
@@ -890,6 +895,84 @@ class ParticleFilter:
         if total <= 0:
             return {mode: 1 / len(STRATEGY_MODES) for mode in STRATEGY_MODES}
         return {mode: value / total for mode, value in result.items()}
+
+    def winning_template_prior(
+        self,
+        seat: str,
+        winning_tile: int,
+        state: GameState,
+    ) -> tuple[float, int]:
+        player = state.players[seat]
+        available = state.unknown_counts()
+        templates = feasible_winning_templates(
+            winning_tile,
+            available,
+            open_melds=player.open_meld_count,
+            dingque=player.dingque,
+            concealed_count=player.concealed_count,
+        )
+        probability = template_prior_probability(
+            templates,
+            available,
+            player.concealed_count,
+        )
+        return probability, len(templates)
+
+    def conditional_winning_particles(
+        self,
+        seat: str,
+        winning_tile: int,
+        state: GameState,
+        *,
+        count: int = 100,
+    ) -> list[Particle]:
+        """Generate hidden worlds conditional on one opponent waiting on a tile."""
+        if seat not in self.opponents:
+            raise ValueError("条件胡牌粒子只能为对手生成")
+        player = state.players[seat]
+        available = state.unknown_counts()
+        templates = feasible_winning_templates(
+            winning_tile,
+            available,
+            open_melds=player.open_meld_count,
+            dingque=player.dingque,
+            concealed_count=player.concealed_count,
+        )
+        if not templates:
+            return []
+        result: list[Particle] = []
+        for _ in range(count):
+            template = sample_conditional_template(templates, available, self.random)
+            remaining_counts = [available[tile] - template[tile] for tile in range(27)]
+            remaining = from_counts(remaining_counts)
+            self.random.shuffle(remaining)
+            hands = {seat: [tile for tile, amount in enumerate(template) for _ in range(amount)]}
+            offset = 0
+            for other in self.opponents:
+                if other == seat:
+                    continue
+                hand_size = state.players[other].concealed_count
+                hands[other] = remaining[offset : offset + hand_size]
+                offset += hand_size
+            wall = remaining[offset:]
+            strategies = {
+                other: self.strategy_model.initial(hands[other], state, other)
+                for other in self.opponents
+            }
+            layouts = {
+                other: self.layout_model.initial()
+                for other in self.opponents
+            }
+            result.append(
+                Particle(
+                    hands=hands,
+                    wall=wall,
+                    weight=1 / count,
+                    strategies=strategies,
+                    layouts=layouts,
+                )
+            )
+        return result
 
     def discard_risk(self, tile: int, state: GameState) -> dict[str, Any]:
         per_player = {seat: 0.0 for seat in self.opponents}
