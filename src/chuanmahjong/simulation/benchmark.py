@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 from dataclasses import asdict, dataclass
 
 from .agents import (
@@ -45,6 +46,9 @@ class BenchmarkReport:
     bayesian_average_net_score: float
     efficiency_worst_quintile_score: float
     bayesian_worst_quintile_score: float
+    bayesian_minus_efficiency_net_score: float
+    paired_net_score_ci_low: float
+    paired_net_score_ci_high: float
 
 
 def _opponents(seed: int):
@@ -61,6 +65,7 @@ def run_benchmark(
     particles: int = 200,
     seed: int = 900,
     metric_events: int = 30,
+    solver_rollouts: int = 12,
 ) -> BenchmarkReport:
     if player_count != 3:
         raise ValueError("当前标准 benchmark 固定三人模式以控制运行成本")
@@ -126,7 +131,7 @@ def run_benchmark(
                     seed=game_seed + 40,
                     particles=particles,
                     max_particles=particles * 3,
-                    rollouts=4,
+                    rollouts=solver_rollouts,
                     horizon=3,
                 ),
                 **_opponents(game_seed + 50),
@@ -152,6 +157,15 @@ def run_benchmark(
         count = max(1, math.ceil(len(values) * 0.20))
         return mean(sorted(values)[:count])
 
+    score_differences = [
+        bayesian - efficiency
+        for efficiency, bayesian in zip(efficiency_scores, bayesian_scores)
+    ]
+    ci_low, ci_high = paired_bootstrap_interval(
+        score_differences,
+        samples=2000,
+        seed=seed + 999_999,
+    )
     return BenchmarkReport(
         games=games,
         player_count=player_count,
@@ -181,7 +195,31 @@ def run_benchmark(
         bayesian_average_net_score=mean(bayesian_scores),
         efficiency_worst_quintile_score=worst_quintile(efficiency_scores),
         bayesian_worst_quintile_score=worst_quintile(bayesian_scores),
+        bayesian_minus_efficiency_net_score=mean(score_differences),
+        paired_net_score_ci_low=ci_low,
+        paired_net_score_ci_high=ci_high,
     )
+
+
+def paired_bootstrap_interval(
+    differences: list[float],
+    *,
+    samples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> tuple[float, float]:
+    if not differences:
+        return 0.0, 0.0
+    rng = random.Random(seed)
+    means = []
+    for _ in range(samples):
+        draw = [rng.choice(differences) for _ in differences]
+        means.append(sum(draw) / len(draw))
+    means.sort()
+    tail = (1 - confidence) / 2
+    low_index = max(0, min(len(means) - 1, int(tail * len(means))))
+    high_index = max(0, min(len(means) - 1, int((1 - tail) * len(means)) - 1))
+    return means[low_index], means[high_index]
 
 
 def main() -> None:
@@ -190,12 +228,14 @@ def main() -> None:
     parser.add_argument("--particles", type=int, default=200)
     parser.add_argument("--seed", type=int, default=900)
     parser.add_argument("--metric-events", type=int, default=30)
+    parser.add_argument("--solver-rollouts", type=int, default=12)
     arguments = parser.parse_args()
     report = run_benchmark(
         games=arguments.games,
         particles=arguments.particles,
         seed=arguments.seed,
         metric_events=arguments.metric_events,
+        solver_rollouts=arguments.solver_rollouts,
     )
     print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
 

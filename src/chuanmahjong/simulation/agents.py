@@ -394,11 +394,10 @@ class BayesianSolverAgent(EfficiencyAgent):
     ) -> str:
         if "hu" in legal_actions:
             return "hu"
-        # Keep calls conservative until call EV is integrated into StrategyEngine.
-        return "pass"
+        return super().choose_response(view, tile, source, legal_actions)
 
     def choose_concealed_gang(self, view: AgentView, candidates: tuple[int, ...]) -> int | None:
-        return None
+        return super().choose_concealed_gang(view, candidates)
 
     def strategy_label(self) -> str:
         return "bayesian_solver"

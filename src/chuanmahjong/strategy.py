@@ -28,6 +28,7 @@ class Recommendation:
     completion_probability: float
     completion_standard_error: float
     expected_net_score: float
+    net_score_standard_error: float
     worst_quintile_score: float
     mean_win_turn: float | None
     risk: dict
@@ -101,7 +102,7 @@ class StrategyEngine:
                     "per_player": {},
                 }
             )
-            completion, completion_se, mean_turn, expected_net, worst_quintile = self._offense_rollout(
+            completion, completion_se, mean_turn, expected_net, net_score_se, worst_quintile = self._offense_rollout(
                 after,
                 state,
                 discarded_tile=tile,
@@ -113,24 +114,31 @@ class StrategyEngine:
             fan_bonus = 4.0 if "清一色方向" in labels else 0.0
             if "七对方向" in labels:
                 fan_bonus += 2.0
-            score = (
+            heuristic_score = (
                 -100.0 * ready_distance
                 + 1.7 * sum(effective.values())
-                + 35.0 * completion
-                + 8.0 * expected_net
-                + 2.0 * worst_quintile
                 + fan_bonus
                 - 120.0 * risk["any_win"]
                 - 25.0 * risk["multi_ron"]
                 - 12.0 * risk["call"]
             )
+            if rollout_count > 0:
+                score = (
+                    20.0 * expected_net
+                    + 5.0 * worst_quintile
+                    + 10.0 * completion
+                    - 5.0 * ready_distance
+                    + 0.2 * sum(effective.values())
+                )
+            else:
+                score = heuristic_score
 
             reasons = [
                 f"{_ready_distance_name(ready_distance)}",
                 f"有效牌 {len(effective)} 种，预计牌墙中 {sum(effective.values()):.1f} 张",
                 f"未来 {horizon} 次己方摸牌内成牌率约 {completion:.1%}（95% 采样误差约 ±{1.96 * completion_se:.1%}）",
                 f"每条模拟最多显式生成 {opponent_action_limit} 次策略条件对手行动",
-                f"模拟预计净分 {expected_net:+.2f}，最差 20% 平均 {worst_quintile:+.2f}",
+                f"模拟预计净分 {expected_net:+.2f}（95% 约 ±{1.96 * net_score_se:.2f}），最差 20% 平均 {worst_quintile:+.2f}",
             ]
             if player.dingque and tile_suit(tile) == player.dingque:
                 left = sum(1 for value in after if tile_suit(value) == player.dingque)
@@ -149,6 +157,7 @@ class StrategyEngine:
                     completion_probability=completion,
                     completion_standard_error=completion_se,
                     expected_net_score=expected_net,
+                    net_score_standard_error=net_score_se,
                     worst_quintile_score=worst_quintile,
                     mean_win_turn=mean_turn,
                     risk=risk,
@@ -157,6 +166,27 @@ class StrategyEngine:
                 )
             )
 
+        if rollout_count > 0 and recommendations:
+            efficiency_choice = min(
+                recommendations,
+                key=lambda item: (
+                    item.steps_to_ready,
+                    -item.effective_total,
+                    item.tile,
+                ),
+            )
+            model_choice = max(recommendations, key=lambda item: item.score)
+            if model_choice.tile != efficiency_choice.tile:
+                difference = model_choice.expected_net_score - efficiency_choice.expected_net_score
+                difference_se = math.sqrt(
+                    model_choice.net_score_standard_error ** 2
+                    + efficiency_choice.net_score_standard_error ** 2
+                )
+                if not math.isfinite(difference_se) or difference <= 1.96 * difference_se:
+                    efficiency_choice.score = max(item.score for item in recommendations) + 1e-6
+                    efficiency_choice.reasons.append(
+                        "模拟净分优势未超过 95% 不确定区间，采用牌效率基线保护"
+                    )
         recommendations.sort(key=lambda item: item.score, reverse=True)
         return recommendations
 
@@ -218,10 +248,17 @@ class StrategyEngine:
                 for outcome in result.outcomes
                 if outcome.won and outcome.win_turn is not None
             ]
-            item.score += 35.0 * probability + 8.0 * result.mean_score + 2.0 * worst
+            item.score = (
+                20.0 * result.mean_score
+                + 5.0 * worst
+                + 10.0 * probability
+                - 5.0 * item.steps_to_ready
+                + 0.2 * item.effective_total
+            )
             item.completion_probability = probability
             item.completion_standard_error = probability_se
             item.expected_net_score = result.mean_score
+            item.net_score_standard_error = result.score_standard_error
             item.worst_quintile_score = worst
             item.mean_win_turn = sum(wins) / len(wins) if wins else None
             item.reasons.append(
@@ -241,9 +278,9 @@ class StrategyEngine:
         horizon: int,
         opponent_action_limit: int,
         rollout_seeds: list[int],
-    ) -> tuple[float, float, float | None, float, float]:
+    ) -> tuple[float, float, float | None, float, float, float]:
         if rollout_count <= 0 or self.particle_filter is None:
-            return 0.0, 0.0, None, 0.0, 0.0
+            return 0.0, 0.0, None, 0.0, 0.0, 0.0
         particles = self.particle_filter.particles
         weights = [particle.weight for particle in particles]
         rollout_engine = PosteriorRolloutEngine(self.particle_filter)
@@ -270,9 +307,14 @@ class StrategyEngine:
         mean_turn = sum(wins) / len(wins) if wins else None
         scores = [outcome.net_score for outcome in outcomes]
         expected_net = sum(scores) / len(scores)
+        if len(scores) > 1:
+            score_variance = sum((score - expected_net) ** 2 for score in scores) / (len(scores) - 1)
+            net_score_se = math.sqrt(score_variance / len(scores))
+        else:
+            net_score_se = float("inf")
         tail_count = max(1, math.ceil(len(scores) * 0.20))
         worst_quintile = sum(sorted(scores)[:tail_count]) / tail_count
-        return probability, standard_error, mean_turn, expected_net, worst_quintile
+        return probability, standard_error, mean_turn, expected_net, net_score_se, worst_quintile
 
     @staticmethod
     def _legal_rollout_discard(
