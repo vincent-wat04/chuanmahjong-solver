@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from .opponent_model import StrategyPosteriorModel
+from .simulation.evaluation import evaluate_action_predictions
 from .simulation.model import GameTrace
 from .strategy_smoothing import smooth_strategy_trace
 
@@ -123,3 +124,45 @@ def _mean_cross_entropy(
         )
         scores.append(result.filtered_cross_entropy)
     return sum(scores) / len(scores)
+
+
+def calibrate_action_model(
+    training_traces: Sequence[GameTrace],
+    validation_traces: Sequence[GameTrace],
+    *,
+    candidates: Iterable[StrategyParameters],
+    particles: int = 100,
+    max_events: int = 20,
+    seed: int = 0,
+) -> CalibrationResult:
+    """Select parameters by held-out next-discard negative log likelihood."""
+    parameter_candidates = tuple(candidates)
+    if not training_traces or not validation_traces or not parameter_candidates:
+        raise ValueError("训练、验证轨迹和参数候选都不能为空")
+    results: list[CalibrationCandidate] = []
+    for candidate_index, parameters in enumerate(parameter_candidates):
+        model = parameters.build()
+
+        def score(traces: Sequence[GameTrace], offset: int) -> float:
+            values = []
+            for trace_index, trace in enumerate(traces):
+                metrics = evaluate_action_predictions(
+                    trace,
+                    particles=particles,
+                    max_particles=particles * 3,
+                    seed=seed + offset + candidate_index * 10_000 + trace_index,
+                    max_events=max_events,
+                    strategy_model=model,
+                )
+                values.append(metrics.negative_log_likelihood)
+            return sum(values) / len(values)
+
+        results.append(
+            CalibrationCandidate(
+                parameters=parameters,
+                training_cross_entropy=score(training_traces, 0),
+                validation_cross_entropy=score(validation_traces, 5_000),
+            )
+        )
+    best = min(results, key=lambda result: result.validation_cross_entropy)
+    return CalibrationResult(best=best, candidates=tuple(results))

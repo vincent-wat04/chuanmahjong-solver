@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..opponent_model import STRATEGY_MODES
+from ..opponent_model import STRATEGY_MODES, StrategyPosteriorModel
 from ..rules import seats_for
 from ..session import GameSession
 from .game import GameSimulator
@@ -222,6 +222,7 @@ def evaluate_action_predictions(
     max_particles: int | None = None,
     seed: int = 0,
     max_events: int | None = None,
+    strategy_model: StrategyPosteriorModel | None = None,
 ) -> ActionPredictionMetrics:
     """Evaluate next-discard posterior predictions on an observed trace."""
     session = GameSession(
@@ -232,6 +233,13 @@ def evaluate_action_predictions(
         max_particles=max_particles or particles * 4,
         seed=seed,
     )
+    if strategy_model is not None:
+        session.inference.strategy_model = strategy_model
+        for particle in session.inference.particles:
+            particle.strategies = {
+                seat: strategy_model.initial(particle.hands[seat], session.state, seat)
+                for seat in session.inference.opponents
+            }
     nll = 0.0
     posterior_uniform_nll = 0.0
     uniform_legal_nll = 0.0

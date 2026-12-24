@@ -37,7 +37,7 @@ class StrategyPosteriorModel:
         persistence: float = 0.82,
         mode_temperature: float = 1.5,
         action_temperature: float = 1.0,
-        random_action: float = 0.10,
+        random_action: float = 0.30,
     ):
         self.persistence = persistence
         self.mode_temperature = mode_temperature
