@@ -23,12 +23,14 @@ from .evaluation import (
 )
 from .game import GameSimulator
 from .model import AgentView, GameResult, GameTrace
+from .oracle import DecisionRegret, RegretReport, evaluate_oracle_regret
 
 __all__ = [
     "AgentView",
     "ActionPredictionMetrics",
     "BaseAgent",
     "BayesianSolverAgent",
+    "DecisionRegret",
     "EfficiencyAgent",
     "GameResult",
     "GameSimulator",
@@ -36,6 +38,7 @@ __all__ = [
     "HiddenHandMetrics",
     "LookaheadAgent",
     "RandomLegalAgent",
+    "RegretReport",
     "RouteMixtureAgent",
     "RouteMetrics",
     "TournamentRunner",
@@ -45,5 +48,6 @@ __all__ = [
     "calibration_curve",
     "evaluate_action_predictions",
     "evaluate_hidden_hand_posterior",
+    "evaluate_oracle_regret",
     "evaluate_route_posterior",
 ]
