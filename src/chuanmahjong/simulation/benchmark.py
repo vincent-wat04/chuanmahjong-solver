@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from .agents import (
     BayesianSolverAgent,
     EfficiencyAgent,
+    HybridSolverAgent,
     LookaheadAgent,
     RouteMixtureAgent,
 )
@@ -200,6 +201,125 @@ def run_benchmark(
         paired_net_score_ci_high=ci_high,
     )
 
+
+
+@dataclass(frozen=True)
+class HybridBenchmarkReport:
+    games: int
+    efficiency_win_rate: float
+    bayesian_win_rate: float
+    hybrid_win_rate: float
+    efficiency_first_rate: float
+    bayesian_first_rate: float
+    hybrid_first_rate: float
+    efficiency_deal_ins: float
+    bayesian_deal_ins: float
+    hybrid_deal_ins: float
+    efficiency_average_score: float
+    bayesian_average_score: float
+    hybrid_average_score: float
+    efficiency_worst_quintile: float
+    bayesian_worst_quintile: float
+    hybrid_worst_quintile: float
+    bayesian_minus_efficiency: float
+    hybrid_minus_efficiency: float
+    bayesian_ci: tuple[float, float]
+    hybrid_ci: tuple[float, float]
+    hybrid_override_rate: float
+
+
+def run_hybrid_benchmark(
+    *,
+    games: int = 20,
+    particles: int = 100,
+    rollouts: int = 12,
+    confidence_z: float = 1.64,
+    seed: int = 10_000,
+) -> HybridBenchmarkReport:
+    records = {name: [] for name in ("efficiency", "bayesian", "hybrid")}
+    hybrid_decisions = 0
+    hybrid_overrides = 0
+    for index in range(games):
+        game_seed = seed + index
+        agent_builders = {
+            "efficiency": lambda: EfficiencyAgent(seed=game_seed + 40),
+            "bayesian": lambda: BayesianSolverAgent(
+                seed=game_seed + 40,
+                particles=particles,
+                max_particles=particles * 3,
+                rollouts=rollouts,
+                horizon=4,
+                opponent_action_limit=4,
+            ),
+            "hybrid": lambda: HybridSolverAgent(
+                seed=game_seed + 40,
+                particles=particles,
+                max_particles=particles * 3,
+                rollouts=rollouts,
+                horizon=4,
+                opponent_action_limit=4,
+                confidence_z=confidence_z,
+            ),
+        }
+        for name, builder in agent_builders.items():
+            self_agent = builder()
+            result = GameSimulator(
+                {"self": self_agent, **_opponents(game_seed + 50)},
+                player_count=3,
+                seed=game_seed,
+            ).play()
+            records[name].append(result)
+            if name == "hybrid":
+                hybrid_decisions += self_agent.decisions
+                hybrid_overrides += self_agent.overrides
+
+    def values(name: str, extractor):
+        return [extractor(result) for result in records[name]]
+
+    def mean(items):
+        return sum(items) / len(items)
+
+    def score(result):
+        return dict(result.net_scores)["self"]
+
+    def worst(items):
+        count = max(1, math.ceil(len(items) * 0.20))
+        return mean(sorted(items)[:count])
+
+    efficiency_scores = values("efficiency", score)
+    bayesian_scores = values("bayesian", score)
+    hybrid_scores = values("hybrid", score)
+    bayesian_differences = [
+        candidate - baseline
+        for baseline, candidate in zip(efficiency_scores, bayesian_scores)
+    ]
+    hybrid_differences = [
+        candidate - baseline
+        for baseline, candidate in zip(efficiency_scores, hybrid_scores)
+    ]
+    return HybridBenchmarkReport(
+        games=games,
+        efficiency_win_rate=mean(values("efficiency", lambda result: float("self" in result.winners))),
+        bayesian_win_rate=mean(values("bayesian", lambda result: float("self" in result.winners))),
+        hybrid_win_rate=mean(values("hybrid", lambda result: float("self" in result.winners))),
+        efficiency_first_rate=mean(values("efficiency", lambda result: float(bool(result.winners) and result.winners[0] == "self"))),
+        bayesian_first_rate=mean(values("bayesian", lambda result: float(bool(result.winners) and result.winners[0] == "self"))),
+        hybrid_first_rate=mean(values("hybrid", lambda result: float(bool(result.winners) and result.winners[0] == "self"))),
+        efficiency_deal_ins=mean(values("efficiency", lambda result: dict(result.deal_ins).get("self", 0))),
+        bayesian_deal_ins=mean(values("bayesian", lambda result: dict(result.deal_ins).get("self", 0))),
+        hybrid_deal_ins=mean(values("hybrid", lambda result: dict(result.deal_ins).get("self", 0))),
+        efficiency_average_score=mean(efficiency_scores),
+        bayesian_average_score=mean(bayesian_scores),
+        hybrid_average_score=mean(hybrid_scores),
+        efficiency_worst_quintile=worst(efficiency_scores),
+        bayesian_worst_quintile=worst(bayesian_scores),
+        hybrid_worst_quintile=worst(hybrid_scores),
+        bayesian_minus_efficiency=mean(bayesian_differences),
+        hybrid_minus_efficiency=mean(hybrid_differences),
+        bayesian_ci=paired_bootstrap_interval(bayesian_differences, seed=seed + 1_000_000),
+        hybrid_ci=paired_bootstrap_interval(hybrid_differences, seed=seed + 2_000_000),
+        hybrid_override_rate=hybrid_overrides / hybrid_decisions if hybrid_decisions else 0.0,
+    )
 
 def paired_bootstrap_interval(
     differences: list[float],

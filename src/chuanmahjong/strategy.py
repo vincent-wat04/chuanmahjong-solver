@@ -190,6 +190,150 @@ class StrategyEngine:
         recommendations.sort(key=lambda item: item.score, reverse=True)
         return recommendations
 
+    @staticmethod
+    def _public_efficiency_choice(
+        state: GameState,
+        recommendations: list[Recommendation],
+    ) -> Recommendation:
+        own_counts = Counter(state.own.hand)
+        remaining = [
+            max(0, 4 - state.revealed_counts[tile] - own_counts[tile])
+            for tile in range(27)
+        ]
+        unseen = sum(remaining)
+        availability = [
+            count * state.wall_remaining / unseen if unseen else 0.0
+            for count in remaining
+        ]
+        ranked = []
+        for item in recommendations:
+            reduced = state.own.hand.copy()
+            reduced.remove(item.tile)
+            distance = steps_to_ready(reduced, state.own.open_meld_count)
+            useful = effective_tiles(
+                reduced,
+                state.own.open_meld_count,
+                availability,
+                dingque=state.own.dingque,
+            )
+            score = -100.0 * distance + 2.0 * sum(useful.values())
+            ranked.append((round(score, 9), -item.tile, item))
+        return max(ranked)[2]
+
+    def recommend_discards_hybrid(
+        self,
+        state: GameState,
+        *,
+        rollout_count: int = 30,
+        horizon: int = 5,
+        opponent_action_limit: int = 4,
+        confidence_z: float = 1.64,
+        downside_weight: float = 0.25,
+        max_candidates: int = 4,
+    ) -> list[Recommendation]:
+        """Safe policy improvement over the deterministic efficiency baseline."""
+        recommendations = self.recommend_discards(
+            state,
+            rollout_count=0,
+            horizon=horizon,
+            opponent_action_limit=opponent_action_limit,
+        )
+        if self.particle_filter is None or rollout_count <= 0:
+            return recommendations
+        baseline = self._public_efficiency_choice(state, recommendations)
+        tested = recommendations[: max(1, max_candidates)]
+        if baseline not in tested:
+            tested.append(baseline)
+        tested_tiles = {item.tile for item in tested}
+        for item in recommendations:
+            if item.tile not in tested_tiles:
+                item.score = float("-inf")
+                item.reasons.append("未进入混合策略候选集，沿用牌效率预筛选结果")
+        particles = self.particle_filter.particles
+        weights = [particle.weight for particle in particles]
+        engine = PosteriorRolloutEngine(self.particle_filter)
+        seeds = [self.random.randrange(1 << 63) for _ in range(rollout_count)]
+        outcomes: dict[int, list] = {}
+        for item in tested:
+            hand = state.own.hand.copy()
+            hand.remove(item.tile)
+            action_outcomes = []
+            for rollout_seed in seeds:
+                rng = random.Random(rollout_seed)
+                particle = rng.choices(particles, weights=weights, k=1)[0]
+                action_outcomes.append(
+                    engine.simulate_candidate(
+                        state,
+                        hand,
+                        item.tile,
+                        particle,
+                        seed=rollout_seed,
+                        config=RolloutConfig(
+                            horizon=horizon,
+                            opponent_action_limit=opponent_action_limit,
+                        ),
+                    )
+                )
+            outcomes[item.tile] = action_outcomes
+
+        def utility(outcome) -> float:
+            downside = min(0.0, float(outcome.net_score))
+            return float(outcome.net_score) + downside_weight * downside
+
+        baseline_utilities = [utility(outcome) for outcome in outcomes[baseline.tile]]
+        selected = baseline
+        selected_lcb = 0.0
+        for item in tested:
+            action_outcomes = outcomes[item.tile]
+            scores = [outcome.net_score for outcome in action_outcomes]
+            wins = [outcome.win_turn for outcome in action_outcomes if outcome.won and outcome.win_turn]
+            probability = len(wins) / rollout_count
+            item.completion_probability = probability
+            item.completion_standard_error = math.sqrt(
+                probability * (1 - probability) / rollout_count
+            )
+            item.expected_net_score = sum(scores) / rollout_count
+            if rollout_count > 1:
+                variance = sum(
+                    (score - item.expected_net_score) ** 2 for score in scores
+                ) / (rollout_count - 1)
+                item.net_score_standard_error = math.sqrt(variance / rollout_count)
+            else:
+                item.net_score_standard_error = float("inf")
+            tail_count = max(1, math.ceil(rollout_count * 0.20))
+            item.worst_quintile_score = sum(sorted(scores)[:tail_count]) / tail_count
+            item.mean_win_turn = sum(wins) / len(wins) if wins else None
+
+            differences = [
+                utility(outcome) - baseline_utility
+                for outcome, baseline_utility in zip(action_outcomes, baseline_utilities)
+            ]
+            mean_difference = sum(differences) / rollout_count
+            if rollout_count > 1:
+                difference_variance = sum(
+                    (difference - mean_difference) ** 2 for difference in differences
+                ) / (rollout_count - 1)
+                difference_se = math.sqrt(difference_variance / rollout_count)
+            else:
+                difference_se = float("inf")
+            lower_bound = mean_difference - confidence_z * difference_se
+            item.score = lower_bound
+            item.reasons.append(
+                f"相对牌效率基线的风险调整净分差 {mean_difference:+.2f}，"
+                f"单侧置信下界 {lower_bound:+.2f}"
+            )
+            if item.tile != baseline.tile and lower_bound > selected_lcb:
+                selected = item
+                selected_lcb = lower_bound
+
+        if selected.tile == baseline.tile:
+            baseline.reasons.append("没有 Bayesian 候选通过安全改进门槛，保持牌效率行动")
+        else:
+            selected.reasons.append("Bayesian 候选通过安全改进门槛，覆盖牌效率基线")
+        selected.score = max(item.score for item in tested) + 1e-6
+        recommendations.sort(key=lambda item: item.score, reverse=True)
+        return recommendations
+
     def recommend_discards_adaptive(
         self,
         state: GameState,

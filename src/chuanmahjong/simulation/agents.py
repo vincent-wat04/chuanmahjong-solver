@@ -401,3 +401,54 @@ class BayesianSolverAgent(EfficiencyAgent):
 
     def strategy_label(self) -> str:
         return "bayesian_solver"
+
+
+class HybridSolverAgent(BayesianSolverAgent):
+    """Efficiency baseline with paired Bayesian safe-policy improvements."""
+
+    def __init__(
+        self,
+        seed: int = 0,
+        *,
+        particles: int = 300,
+        max_particles: int = 1200,
+        rollouts: int = 20,
+        horizon: int = 4,
+        opponent_action_limit: int = 4,
+        confidence_z: float = 1.64,
+        downside_weight: float = 0.25,
+    ):
+        super().__init__(
+            seed=seed,
+            particles=particles,
+            max_particles=max_particles,
+            rollouts=rollouts,
+            horizon=horizon,
+            opponent_action_limit=opponent_action_limit,
+        )
+        self.confidence_z = confidence_z
+        self.downside_weight = downside_weight
+        self.decisions = 0
+        self.overrides = 0
+
+    def choose_discard(self, view: AgentView) -> int:
+        if self.session is None:
+            return EfficiencyAgent.choose_discard(self, view)
+        recommendations = StrategyEngine(
+            self.session.inference,
+            seed=self.random.randrange(1 << 30),
+        ).recommend_discards_hybrid(
+            self.session.state,
+            rollout_count=self.rollouts,
+            horizon=self.horizon,
+            opponent_action_limit=self.opponent_action_limit,
+            confidence_z=self.confidence_z,
+            downside_weight=self.downside_weight,
+        )
+        self.decisions += 1
+        if any("覆盖牌效率基线" in reason for reason in recommendations[0].reasons):
+            self.overrides += 1
+        return recommendations[0].tile
+
+    def strategy_label(self) -> str:
+        return "hybrid_solver"

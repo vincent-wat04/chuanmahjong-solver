@@ -9,6 +9,11 @@ def test_cli_minimal_flow(tmp_path):
     session, _, _ = run_command(session, "dingque self p")
     session, output, _ = run_command(session, "ask limit=2 rollouts=3 horizon=2")
     assert "打" in output
+    session, hybrid_output, _ = run_command(
+        session,
+        "ask mode=hybrid limit=1 rollouts=2 horizon=2 opponent_actions=1 max_candidates=2",
+    )
+    assert "牌效率基线" in hybrid_output or "安全改进门槛" in hybrid_output
     session, strategy_output, _ = run_command(session, "strategy right")
     assert "flexible=" in strategy_output
     assert "fast=" in strategy_output

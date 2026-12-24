@@ -159,10 +159,16 @@ ask rollouts=200 horizon=8 opponent_actions=12
 自适应预算会先给所有候选少量轨迹，只给置信区间重叠的领先候选追加计算：
 
 ```text
-ask adaptive=true rollouts=50 batch=50 max_rollouts=1000 horizon=8 opponent_actions=12
+ask mode=adaptive rollouts=50 batch=50 max_rollouts=1000 horizon=8 opponent_actions=12
 ```
 
-rollout 使用独立的 `PosteriorRolloutEngine`，并按可配置川麻规则结算普通胡、清一色、七对、龙七对、碰碰胡、金钩钓、自摸、杠、花猪和查叫。候选行动按预计净分和最差 20% 收益排序；模拟优势未超过 95% 不确定区间时，回退到牌效率基线。
+混合安全策略以纯牌效率为基线，只评估预筛选前四个候选；使用相同隐藏粒子和未来随机数计算相对基线的成对净分差。只有单侧 95% 置信下界大于零时才允许 Bayesian 覆盖，否则完全采用 Efficiency：
+
+```text
+ask mode=hybrid rollouts=30 horizon=5 opponent_actions=4 confidence_z=1.64
+```
+
+rollout 使用独立的 `PosteriorRolloutEngine`，并按可配置川麻规则结算普通胡、清一色、七对、龙七对、碰碰胡、金钩钓、自摸、杠、花猪和查叫。候选行动按预计净分和最差 20% 收益排序；模拟优势未超过不确定区间时，回退到牌效率基线。
 
 成牌率的蒙特卡洛标准误差按 `sqrt(p(1-p)/N)` 输出。60 条轨迹在最坏的 `p=50%` 附近标准误差约 6.45 个百分点，95% 采样误差约 ±12.7 个百分点；200 条约 ±6.9 个百分点。输出属于决策辅助，不是数学上的必胜解。
 
@@ -199,7 +205,11 @@ PYTHONPATH=src python -m chuanmahjong.simulation.benchmark --games 5
 - 胡牌率、头游率、点炮、平均净分和最差 20% 净分；
 - Bayesian 减 Efficiency 的成对净分差和 bootstrap 95% 区间。
 
-最近一轮 20 局、12-rollout 的机制诊断中，Efficiency/Bayesian 胡牌率均为 95%，头游率为 60%/55%，平均净分为 `0.65/0.25`，成对净分差为 `-0.40`，95% 区间 `[-1.60, 0.35]`。区间包含零，因此不能认定 Bayesian 更差或更好。该结果暴露出隐藏手牌误差和短 horizon rollout 仍主导决策，代码会保留牌效率置信区间保护，不把预测提升直接宣称为收益提升。
+最近一轮 20 局、12-rollout 的机制诊断中，Efficiency/Bayesian 胡牌率均为 95%，头游率为 60%/55%，平均净分为 `0.65/0.25`，成对净分差为 `-0.40`，95% 区间 `[-1.60, 0.35]`。区间包含零，因此不能认定 Bayesian 更差或更好。
+
+混合策略在一组 10 局测试中没有发现足够显著的覆盖机会，行为与 Efficiency 完全一致；在另一组 15 局测试中仅约 `0.46%` 决策通过覆盖门槛，平均净分为 Efficiency `0.53`、Bayesian `0.93`、Hybrid `1.33`，Hybrid 相对 Efficiency 的成对差为 `+0.80`，bootstrap 区间 `[0.00, 2.40]`。样本和覆盖次数都很少，这只能验证安全回退与偶尔覆盖机制，不能证明稳定优势。
+
+测试结果暴露出隐藏手牌误差和短 horizon rollout 仍主导决策，混合版本因此默认保留牌效率，只在成对模拟给出统计证据时使用 Bayesian 信息。
 
 模拟 Agent 和推断模型并不完全共享决策公式；Lookahead Agent 用于检查模型失配下的表现，避免模型仅在“自己生成的数据”上证明自己。
 

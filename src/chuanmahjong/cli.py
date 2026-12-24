@@ -34,7 +34,7 @@ HELP = """
   gang 玩家 牌 ming|an|add [来源玩家]
   hu 玩家 [牌]
   pass 玩家 hu              记录该玩家对最近弃牌没有胡
-  ask [limit=5] [adaptive=true] [rollouts=60] [max_rollouts=1000] [horizon=8] [opponent_actions=6]
+  ask [mode=fixed|adaptive|hybrid] [limit=5] [rollouts=60] [max_rollouts=1000] [horizon=8] [opponent_actions=6]
   possession 玩家 牌       查看该玩家持有此牌数量的概率
   strategy 玩家            查看该玩家当前策略模式后验
   layout 玩家              查看该玩家理牌顺序后验
@@ -210,7 +210,22 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         engine = StrategyEngine(session.inference)
         horizon = int(options.get("horizon", "8"))
         opponent_actions = int(options.get("opponent_actions", "6"))
+        mode = options.get("mode", "fixed").lower()
         if options.get("adaptive", "false").lower() in {"1", "true", "yes"}:
+            mode = "adaptive"
+        if mode not in {"fixed", "adaptive", "hybrid"}:
+            raise ValueError("ask mode 必须是 fixed、adaptive 或 hybrid")
+        if mode == "hybrid":
+            recommendations = engine.recommend_discards_hybrid(
+                session.state,
+                rollout_count=int(options.get("rollouts", "30")),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+                confidence_z=float(options.get("confidence_z", "1.64")),
+                downside_weight=float(options.get("downside_weight", "0.25")),
+                max_candidates=int(options.get("max_candidates", "4")),
+            )
+        elif mode == "adaptive":
             recommendations = engine.recommend_discards_adaptive(
                 session.state,
                 budget=AdaptiveRolloutBudget(

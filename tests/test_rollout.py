@@ -103,3 +103,19 @@ def test_strategy_adaptive_recommendation_allocates_samples():
     )
     assert recommendations
     assert any("自适应模拟" in reason for reason in recommendations[0].reasons)
+
+
+def test_hybrid_policy_keeps_or_safely_overrides_efficiency():
+    state = prepared_state()
+    particle_filter = ParticleFilter(state, size=100, max_size=300, seed=88)
+    recommendations = StrategyEngine(particle_filter, seed=89).recommend_discards_hybrid(
+        state,
+        rollout_count=3,
+        horizon=2,
+        opponent_action_limit=1,
+    )
+    assert recommendations
+    assert any(
+        "牌效率基线" in reason or "安全改进门槛" in reason
+        for reason in recommendations[0].reasons
+    )
