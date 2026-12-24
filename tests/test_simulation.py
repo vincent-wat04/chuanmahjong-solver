@@ -43,6 +43,7 @@ def test_four_player_random_game_runs_to_wall_or_three_winners():
     assert len(result.winners) <= 3
     assert result.wall_remaining == 0 or len(result.winners) == 3
     assert result.events < 600
+    assert sum(dict(result.net_scores).values()) == 0
 
 
 def test_observed_trace_hides_opponent_draws_but_truth_keeps_hands():

@@ -16,3 +16,5 @@ def test_benchmark_produces_comparable_metrics():
     assert report.uniform_legal_action_nll > 0
     assert 0 <= report.efficiency_self_win_rate <= 1
     assert 0 <= report.bayesian_self_win_rate <= 1
+    assert isinstance(report.bayesian_average_net_score, float)
+    assert isinstance(report.efficiency_worst_quintile_score, float)

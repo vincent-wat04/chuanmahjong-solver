@@ -7,6 +7,7 @@ from collections import Counter
 
 from ..hand import is_win
 from ..rules import GameState, seats_for
+from ..settlement import ScoringRules, SettlementEngine
 from ..tiles import tile_suit
 from .model import Agent, AgentView, GameResult, GameTrace, PublicPlayerView
 
@@ -21,6 +22,7 @@ class GameSimulator:
         observer: str = "self",
         seed: int = 0,
         max_events: int = 600,
+        scoring_rules: ScoringRules | None = None,
     ):
         self.seats = seats_for(player_count)
         if set(agents) != set(self.seats):
@@ -36,6 +38,8 @@ class GameSimulator:
         self.seed = seed
         self.random = random.Random(seed)
         self.max_events = max_events
+        self.settlement = SettlementEngine(scoring_rules)
+        self.scores: Counter[str] = Counter()
         self.hands: dict[str, list[int]] = {}
         self.wall: list[int] = []
         self.state: GameState
@@ -79,6 +83,8 @@ class GameSimulator:
                 break
             current = next_player
 
+        end_settlement = self.settlement.settle_end(self.state, self.hands)
+        self.settlement.apply_deltas(self.scores, end_settlement.deltas)
         remaining = tuple(seat for seat in self.seats if not self.state.players[seat].won)
         return GameResult(
             seed=self.seed,
@@ -90,6 +96,7 @@ class GameSimulator:
             trace=self.trace,
             deal_ins=tuple(sorted(self.deal_ins.items())),
             self_draw_winners=tuple(self.self_draw_winners),
+            net_scores=tuple((seat, self.scores[seat]) for seat in self.seats),
         )
 
     def _deal(self) -> None:
@@ -103,6 +110,7 @@ class GameSimulator:
         self.wall = deck
         self.deal_ins = Counter()
         self.self_draw_winners = []
+        self.scores = Counter({seat: 0 for seat in self.seats})
         self.state = GameState.new(
             self.hands["self"].copy(),
             dealer=self.dealer,
@@ -192,6 +200,13 @@ class GameSimulator:
             return False
         if not self.agents[seat].choose_self_hu(self._view(seat, ("hu", "pass"))):
             return False
+        settlement = self.settlement.settle_win(
+            self.state,
+            seat,
+            self.hands[seat],
+            source=None,
+        )
+        self.settlement.apply_deltas(self.scores, settlement.deltas)
         self._record({"type": "hu", "player": seat})
         self.self_draw_winners.append(seat)
         return True
@@ -218,6 +233,10 @@ class GameSimulator:
             for _ in range(4):
                 self.hands[seat].remove(chosen)
             self._record({"type": "gang", "player": seat, "tile": chosen, "kind": "an"})
+            self.settlement.apply_deltas(
+                self.scores,
+                self.settlement.settle_gang(self.state, seat, "an"),
+            )
             if not self._draw(seat):
                 return False
             if self._may_self_hu(seat):
@@ -242,6 +261,14 @@ class GameSimulator:
         if winners:
             self.deal_ins[source] += len(winners)
             for winner in winners:
+                settlement = self.settlement.settle_win(
+                    self.state,
+                    winner,
+                    self.hands[winner],
+                    source=source,
+                    winning_tile=tile,
+                )
+                self.settlement.apply_deltas(self.scores, settlement.deltas)
                 self._record({"type": "hu", "player": winner, "tile": tile})
             if self._unfinished_players() <= 1:
                 return None, True
@@ -254,6 +281,10 @@ class GameSimulator:
                     self.hands[seat].remove(tile)
                 self._record(
                     {"type": "gang", "player": seat, "tile": tile, "kind": "ming", "source": source}
+                )
+                self.settlement.apply_deltas(
+                    self.scores,
+                    self.settlement.settle_gang(self.state, seat, "ming", source=source),
                 )
                 return seat, True
             if decision == "peng":

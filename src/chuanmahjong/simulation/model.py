@@ -110,3 +110,4 @@ class GameResult:
     trace: GameTrace
     deal_ins: tuple[tuple[str, int], ...] = ()
     self_draw_winners: tuple[str, ...] = ()
+    net_scores: tuple[tuple[str, int], ...] = ()

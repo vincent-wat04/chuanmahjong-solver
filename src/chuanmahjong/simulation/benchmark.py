@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from dataclasses import asdict, dataclass
 
 from .agents import (
@@ -40,6 +41,10 @@ class BenchmarkReport:
     bayesian_first_win_rate: float
     efficiency_deal_ins_per_game: float
     bayesian_deal_ins_per_game: float
+    efficiency_average_net_score: float
+    bayesian_average_net_score: float
+    efficiency_worst_quintile_score: float
+    bayesian_worst_quintile_score: float
 
 
 def _opponents(seed: int):
@@ -68,6 +73,8 @@ def run_benchmark(
     bayesian_first = 0
     efficiency_deal_ins = 0
     bayesian_deal_ins = 0
+    efficiency_scores: list[int] = []
+    bayesian_scores: list[int] = []
 
     for index in range(games):
         game_seed = seed + index
@@ -133,9 +140,17 @@ def run_benchmark(
         bayesian_first += int(bool(bayesian_result.winners) and bayesian_result.winners[0] == "self")
         efficiency_deal_ins += dict(efficiency_result.deal_ins).get("self", 0)
         bayesian_deal_ins += dict(bayesian_result.deal_ins).get("self", 0)
+        efficiency_scores.append(dict(efficiency_result.net_scores)["self"])
+        bayesian_scores.append(dict(bayesian_result.net_scores)["self"])
 
     def mean(values):
         return sum(values) / len(values) if values else 0.0
+
+    def worst_quintile(values):
+        if not values:
+            return 0.0
+        count = max(1, math.ceil(len(values) * 0.20))
+        return mean(sorted(values)[:count])
 
     return BenchmarkReport(
         games=games,
@@ -162,6 +177,10 @@ def run_benchmark(
         bayesian_first_win_rate=bayesian_first / games,
         efficiency_deal_ins_per_game=efficiency_deal_ins / games,
         bayesian_deal_ins_per_game=bayesian_deal_ins / games,
+        efficiency_average_net_score=mean(efficiency_scores),
+        bayesian_average_net_score=mean(bayesian_scores),
+        efficiency_worst_quintile_score=worst_quintile(efficiency_scores),
+        bayesian_worst_quintile_score=worst_quintile(bayesian_scores),
     )
 
 
