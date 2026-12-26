@@ -16,6 +16,7 @@ from .opponent_model import (
     StrategyPosteriorModel,
 )
 from .rules import GameState
+from .stage import RoundStage, StagePriorModel, assess_stage
 from .templates import (
     feasible_winning_templates,
     sample_conditional_template,
@@ -125,6 +126,8 @@ class ParticleFilter:
         self.random = random.Random(seed)
         self.strategy_model = StrategyPosteriorModel()
         self.layout_model = LayoutPosteriorModel()
+        self.stage_model = StagePriorModel()
+        self.current_stage = assess_stage(state).stage
         self.particles: list[Particle] = []
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
@@ -144,6 +147,7 @@ class ParticleFilter:
     ) -> None:
         """Sample from current hard information, optionally conditioning a new event."""
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
+        self.current_stage = assess_stage(state).stage
         pool = from_counts(state.unknown_counts())
         required = sum(state.players[seat].concealed_count for seat in self.opponents)
         if required + state.wall_remaining != len(pool):
@@ -258,6 +262,12 @@ class ParticleFilter:
 
         if kind not in {"draw", "discard", "peng", "gang", "pass_hu"}:
             return
+
+        stage_state = post_state or state
+        new_stage = assess_stage(stage_state).stage
+        if new_stage > self.current_stage:
+            self._apply_stage_prior(stage_state, new_stage)
+            self.current_stage = new_stage
 
         surviving = sum(1 for particle in self.particles if particle.weight > 0)
         survival_ratio = surviving / prior_count if prior_count else 0.0
@@ -455,6 +465,22 @@ class ParticleFilter:
             particle.weight *= marginal
             particle.strategies[player] = posterior
         self._observation_hits = winning_candidates
+
+    def _apply_stage_prior(self, state: GameState, stage: RoundStage) -> None:
+        for particle in self.particles:
+            if particle.weight <= 0:
+                continue
+            likelihood = 1.0
+            for seat in self.opponents:
+                player = state.players[seat]
+                if not player.active:
+                    continue
+                likelihood *= self.stage_model.likelihood(
+                    particle.hands[seat],
+                    player.open_meld_count,
+                    stage,
+                )
+            particle.weight *= likelihood
 
     @staticmethod
     def _big_hand_potential(hand: list[int], meld_tiles: list[int], open_melds: int) -> float:
