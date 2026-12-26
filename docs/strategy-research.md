@@ -31,7 +31,7 @@
 
 ### 打缺速度
 
-`PlayerState.cleared_dingque_event` 记录可确认的清缺时间。较早清缺会软提升快速成牌模式，但不会直接断定听牌或大牌。
+`PlayerState.cleared_dingque_event` 记录可确认的清缺时间。该特征在无位置消融中没有改善行动 NLL，因此默认权重为零，只保留为需要真实数据重新校准的可选输入。
 
 ### 手切、摸切和时间关联
 
