@@ -30,3 +30,31 @@ def test_cli_minimal_flow(tmp_path):
     assert loaded is not None
     assert loaded.state.own.dingque == "p"
     assert loaded.position_mode == "strong"
+
+
+def test_ask_recommends_hu_instead_of_discarding_completed_open_hand():
+    session, _, _ = run_command(
+        None,
+        "new players=3 dealer=self particles=100 max_particles=300 "
+        "444789m1p5566788s",
+    )
+    for command in (
+        "dingque self p",
+        "discard self 1p",
+        "discard left 4m",
+        "gang self 4m ming left",
+        "hu right",
+        "draw self 4s",
+    ):
+        session, _, _ = run_command(session, command)
+
+    session, output, _ = run_command(session, "ask")
+    assert "已经构成合法胡牌" in output
+    assert "hu self" in output
+    assert "1. 打" not in output
+
+    session, hu_output, _ = run_command(session, "hu self")
+    assert "self" in session.state.winners
+    assert session.state.players["self"].won
+    assert "self" in hu_output and "已胡" in hu_output
+    assert "left" in hu_output and "结束未胡" in hu_output

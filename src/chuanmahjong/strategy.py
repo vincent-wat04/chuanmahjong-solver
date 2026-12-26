@@ -58,6 +58,8 @@ class StrategyEngine:
             raise ValueError("己方已经退出牌局")
         if player.hand is None:
             raise ValueError("缺少己方手牌")
+        if is_win(player.hand, player.open_meld_count, player.dingque):
+            raise ValueError("当前手牌已经胡牌，不应继续搜索弃牌")
         expected_before_discard = 14 - 3 * player.open_meld_count
         if len(player.hand) != expected_before_discard:
             raise ValueError(
