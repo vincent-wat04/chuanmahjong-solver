@@ -50,6 +50,7 @@ class PlayerState:
     discards: list[Discard] = field(default_factory=list)
     active: bool = True
     won: bool = False
+    cleared_dingque_event: int | None = None
 
     @property
     def open_meld_count(self) -> int:
@@ -183,6 +184,15 @@ class GameState:
                 if has_dingque and tile_suit(tile) != player.dingque:
                     raise ValueError("手里仍有缺门牌，必须先打缺门")
             player.hand.remove(tile)
+        if player.dingque and player.cleared_dingque_event is None:
+            if player.seat == "self":
+                cleared = not any(tile_suit(value) == player.dingque for value in player.hand)
+            else:
+                # A legal non-dingque discard proves the concealed hand had
+                # already cleared the missing suit at this observation point.
+                cleared = tile_suit(tile) != player.dingque
+            if cleared:
+                player.cleared_dingque_event = self.event_number
         player.concealed_count -= 1
         player.discards.append(Discard(tile=tile, slot=event.get("slot")))
         self.revealed_counts[tile] += 1
@@ -297,6 +307,7 @@ class GameState:
                 seat: {
                     "concealed_count": player.concealed_count,
                     "dingque": player.dingque,
+                    "cleared_dingque_event": player.cleared_dingque_event,
                     "melds": [asdict(meld) for meld in player.melds],
                     "discards": [asdict(discard) for discard in player.discards],
                     "active": player.active,

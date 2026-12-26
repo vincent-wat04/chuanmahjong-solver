@@ -37,6 +37,15 @@ def test_records_pass_hu_without_changing_tiles():
     assert "right" in state.passed_hu
 
 
+def test_records_dingque_clear_timing():
+    state = game()
+    state.apply({"type": "dingque", "player": "right", "suit": "m"})
+    state.apply({"type": "discard", "player": "right", "tile": parse_tile("1m")})
+    assert state.players["right"].cleared_dingque_event is None
+    state.apply({"type": "discard", "player": "right", "tile": parse_tile("5p")})
+    assert state.players["right"].cleared_dingque_event is not None
+
+
 def test_rejects_fifth_visible_copy():
     state = game()
     tile = parse_tile("1m")

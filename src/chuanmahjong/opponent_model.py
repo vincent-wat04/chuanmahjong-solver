@@ -201,6 +201,13 @@ class StrategyPosteriorModel:
             "all_pongs": 1.4 * (triplets + open_melds) + 0.55 * pairs,
             "defense": 0.35 + 0.20 * open_melds,
         }
+        if player.cleared_dingque_event is not None:
+            early_clear = max(
+                0.0,
+                1.0 - player.cleared_dingque_event / max(12.0, state.player_count * 8.0),
+            )
+            values["fast"] += 0.75 * early_clear
+            values["flexible"] += 0.25 * early_clear
         public_by_suit = {
             suit: sum(
                 state.revealed_counts[tile]
