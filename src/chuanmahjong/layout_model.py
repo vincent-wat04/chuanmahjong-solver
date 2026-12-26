@@ -15,7 +15,7 @@ LAYOUT_HYPOTHESES = tuple(
 
 
 class LayoutPosteriorModel:
-    def __init__(self, *, evidence_power: float = 0.35, position_scale: float = 1.35):
+    def __init__(self, *, evidence_power: float = 0.08, position_scale: float = 1.35):
         self.evidence_power = evidence_power
         self.position_scale = position_scale
 

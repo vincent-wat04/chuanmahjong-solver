@@ -54,6 +54,12 @@ def test_observed_trace_hides_opponent_draws_but_truth_keeps_hands():
     ]
     assert opponent_draws
     assert all(event.event["tile"] is None for event in opponent_draws)
+    assert all("insert" in event.event for event in opponent_draws)
+    assert all(
+        "slot" in event.event
+        for event in result.trace.observed
+        if event.event["type"] == "discard"
+    )
     assert len(result.trace.truth) == len(result.trace.observed)
 
 

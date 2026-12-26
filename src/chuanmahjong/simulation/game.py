@@ -7,6 +7,7 @@ from collections import Counter
 
 from ..hand import is_win
 from ..rules import GameState, seats_for
+from ..layout_model import LayoutPosteriorModel
 from ..settlement import ScoringRules, SettlementEngine
 from ..tiles import tile_suit
 from .model import Agent, AgentView, GameResult, GameTrace, PublicPlayerView
@@ -41,6 +42,7 @@ class GameSimulator:
         self.settlement = SettlementEngine(scoring_rules)
         self.scores: Counter[str] = Counter()
         self.hands: dict[str, list[int]] = {}
+        self.physical_rows: dict[str, list[int]] = {}
         self.wall: list[int] = []
         self.state: GameState
         self.trace = GameTrace(observer=observer)
@@ -76,8 +78,9 @@ class GameSimulator:
             tile = self.agents[current].choose_discard(self._view(current, self._discard_actions(current)))
             if tile not in self._legal_discards(current):
                 raise ValueError(f"Agent {current} 选择了非法弃牌 {tile}")
+            slot = self._remove_from_row(current, tile)
             self.hands[current].remove(tile)
-            self._record({"type": "discard", "player": current, "tile": tile})
+            self._record({"type": "discard", "player": current, "tile": tile, "slot": slot})
             next_player, needs_draw = self._resolve_discard(current, tile)
             if next_player is None:
                 break
@@ -107,6 +110,10 @@ class GameSimulator:
             count = 14 if seat == self.dealer else 13
             self.hands[seat] = sorted(deck[-count:])
             del deck[-count:]
+        self.physical_rows = {
+            seat: self._arranged_row(self.hands[seat], self.agents[seat])
+            for seat in self.seats
+        }
         self.wall = deck
         self.deal_ins = Counter()
         self.self_draw_winners = []
@@ -189,9 +196,10 @@ class GameSimulator:
         if not self.wall:
             return False
         tile = self.wall.pop()
+        gap = self._insert_into_row(seat, tile)
         self.hands[seat].append(tile)
         self.hands[seat].sort()
-        self._record({"type": "draw", "player": seat, "tile": tile})
+        self._record({"type": "draw", "player": seat, "tile": tile, "insert": f"g{gap}"})
         return True
 
     def _may_self_hu(self, seat: str) -> bool:
@@ -232,6 +240,7 @@ class GameSimulator:
                 raise ValueError(f"Agent {seat} 选择了非法暗杠")
             for _ in range(4):
                 self.hands[seat].remove(chosen)
+                self._remove_from_row(seat, chosen)
             self._record({"type": "gang", "player": seat, "tile": chosen, "kind": "an"})
             self.settlement.apply_deltas(
                 self.scores,
@@ -279,6 +288,7 @@ class GameSimulator:
             if decision == "gang":
                 for _ in range(3):
                     self.hands[seat].remove(tile)
+                    self._remove_from_row(seat, tile)
                 self._record(
                     {"type": "gang", "player": seat, "tile": tile, "kind": "ming", "source": source}
                 )
@@ -290,6 +300,7 @@ class GameSimulator:
             if decision == "peng":
                 for _ in range(2):
                     self.hands[seat].remove(tile)
+                    self._remove_from_row(seat, tile)
                 self._record({"type": "peng", "player": seat, "tile": tile, "source": source})
                 return seat, False
         return self._next_active(source), True
@@ -318,6 +329,36 @@ class GameSimulator:
 
     def _discard_actions(self, seat: str) -> tuple[str, ...]:
         return tuple(f"discard:{tile}" for tile in self._legal_discards(seat))
+
+    def _arranged_row(self, hand: list[int], agent: Agent) -> list[int]:
+        hypothesis = getattr(agent, "layout_hypothesis", lambda: "random")()
+        if hypothesis == "random":
+            row = hand.copy()
+            self.random.shuffle(row)
+            return row
+        return LayoutPosteriorModel._ordered(hand.copy(), hypothesis)
+
+    def _insert_into_row(self, seat: str, tile: int) -> int:
+        row = self.physical_rows[seat]
+        hypothesis = getattr(self.agents[seat], "layout_hypothesis", lambda: "random")()
+        if hypothesis == "random":
+            gap = self.random.randrange(len(row) + 1)
+            row.insert(gap, tile)
+            return gap
+        ordered = LayoutPosteriorModel._ordered(row + [tile], hypothesis)
+        possible = [index for index, value in enumerate(ordered) if value == tile]
+        gap = possible[len(possible) // 2]
+        self.physical_rows[seat] = ordered
+        return gap
+
+    def _remove_from_row(self, seat: str, tile: int) -> int:
+        row = self.physical_rows[seat]
+        positions = [index for index, value in enumerate(row) if value == tile]
+        if not positions:
+            raise AssertionError("物理手牌位置与真实手牌不一致")
+        index = positions[0]
+        row.pop(index)
+        return index + 1
 
     def _ordered_after(self, seat: str) -> list[str]:
         index = self.seats.index(seat)

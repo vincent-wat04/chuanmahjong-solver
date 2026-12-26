@@ -11,7 +11,9 @@ from chuanmahjong.simulation import (
     calibration_curve,
     evaluate_action_predictions,
     evaluate_hidden_hand_posterior,
+    evaluate_position_ablation,
     evaluate_route_posterior,
+    evaluate_stage_ablation,
 )
 
 
@@ -94,3 +96,41 @@ def test_action_prediction_metrics_score_observed_discards():
     assert metrics.uniform_legal_negative_log_likelihood >= 0
     assert 0 <= metrics.top_one_accuracy <= 1
     assert 0 <= metrics.top_three_accuracy <= 1
+
+
+def test_position_ablation_runs_on_identical_trace():
+    agents = {
+        "self": EfficiencyAgent(seed=24),
+        "right": RouteMixtureAgent(seed=25),
+        "left": RandomLegalAgent(seed=26),
+    }
+    trace = GameSimulator(agents, player_count=3, seed=54).play().trace
+    report = evaluate_position_ablation(
+        [trace],
+        particles=100,
+        max_events=6,
+        seed=27,
+    )
+    assert report.games == 1
+    assert report.hidden_mse_with_position >= 0
+    assert report.hidden_mse_without_position >= 0
+    assert report.action_nll_with_position >= 0
+    assert report.action_nll_without_position >= 0
+
+
+def test_stage_ablation_runs_on_identical_trace():
+    agents = {
+        "self": EfficiencyAgent(seed=28),
+        "right": RouteMixtureAgent(seed=29),
+        "left": RandomLegalAgent(seed=30),
+    }
+    trace = GameSimulator(agents, player_count=3, seed=55).play().trace
+    report = evaluate_stage_ablation(
+        [trace],
+        particles=100,
+        max_events=20,
+        seed=31,
+    )
+    assert report.games == 1
+    assert report.hidden_mse_with_stage >= 0
+    assert report.hidden_mse_without_stage >= 0

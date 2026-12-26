@@ -12,7 +12,9 @@ from .agents import (
 from .evaluation import (
     ActionPredictionMetrics,
     HiddenHandMetrics,
+    PositionAblationReport,
     RouteMetrics,
+    StageAblationReport,
     TournamentRunner,
     TournamentSummary,
     binary_log_loss,
@@ -20,7 +22,9 @@ from .evaluation import (
     calibration_curve,
     evaluate_action_predictions,
     evaluate_hidden_hand_posterior,
+    evaluate_position_ablation,
     evaluate_route_posterior,
+    evaluate_stage_ablation,
 )
 from .game import GameSimulator
 from .model import AgentView, GameResult, GameTrace
@@ -39,10 +43,12 @@ __all__ = [
     "HiddenHandMetrics",
     "HybridSolverAgent",
     "LookaheadAgent",
+    "PositionAblationReport",
     "RandomLegalAgent",
     "RegretReport",
     "RouteMixtureAgent",
     "RouteMetrics",
+    "StageAblationReport",
     "TournamentRunner",
     "TournamentSummary",
     "binary_log_loss",
@@ -51,5 +57,7 @@ __all__ = [
     "evaluate_action_predictions",
     "evaluate_hidden_hand_posterior",
     "evaluate_oracle_regret",
+    "evaluate_position_ablation",
     "evaluate_route_posterior",
+    "evaluate_stage_ablation",
 ]

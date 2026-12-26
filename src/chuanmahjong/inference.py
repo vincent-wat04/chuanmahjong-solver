@@ -69,6 +69,7 @@ class Particle:
     weight: float = 1.0
     strategies: dict[str, dict[str, float]] = field(default_factory=dict)
     layouts: dict[str, dict[str, float]] = field(default_factory=dict)
+    recent_draws: dict[str, tuple[int, int | None, int, int]] = field(default_factory=dict)
 
     def clone(self) -> "Particle":
         return Particle(
@@ -77,6 +78,7 @@ class Particle:
             weight=self.weight,
             strategies={seat: probabilities.copy() for seat, probabilities in self.strategies.items()},
             layouts={seat: probabilities.copy() for seat, probabilities in self.layouts.items()},
+            recent_draws=self.recent_draws.copy(),
         )
 
     def signature(self) -> tuple[tuple[int, ...], ...]:
@@ -132,6 +134,8 @@ class ParticleFilter:
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.stable_events = 0
         self._observation_hits: int | None = None
+        self.inference_event_index = 0
+        self.temporal_draw_probabilities: dict[str, float] = {}
         self.record_history = record_history
         self.history_frames: list[ParticleHistoryFrame] = []
         self._last_ancestors: tuple[int, ...] = ()
@@ -148,6 +152,8 @@ class ParticleFilter:
         """Sample from current hard information, optionally conditioning a new event."""
         self.opponents = tuple(seat for seat in state.seats if seat != "self")
         self.current_stage = assess_stage(state).stage
+        self.inference_event_index = 0
+        self.temporal_draw_probabilities = {}
         pool = from_counts(state.unknown_counts())
         required = sum(state.players[seat].concealed_count for seat in self.opponents)
         if required + state.wall_remaining != len(pool):
@@ -229,6 +235,7 @@ class ParticleFilter:
         """
         kind = event["type"]
         player = event.get("player")
+        self.inference_event_index += 1
         prior_count = len(self.particles)
         self._observation_hits = None
 
@@ -334,6 +341,7 @@ class ParticleFilter:
             tile = particle.wall.pop(index)
             hand = particle.hands[player]
             hand_before = hand.copy()
+            previous_copies = hand_before.count(tile)
             hand.append(tile)
             if insertion is not None:
                 prior = particle.layouts.get(player) or self.layout_model.initial()
@@ -345,6 +353,15 @@ class ParticleFilter:
                 )
                 particle.weight *= marginal
                 particle.layouts[player] = posterior
+            gap = None
+            if insertion is not None:
+                gap = self.layout_model._parse_position(insertion, prefix="g")
+            particle.recent_draws[player] = (
+                tile,
+                gap,
+                self.inference_event_index,
+                previous_copies,
+            )
 
     def _observe_discard(
         self,
@@ -354,6 +371,8 @@ class ParticleFilter:
         slot: int | None = None,
     ) -> None:
         compatible = 0
+        same_draw_weight = 0.0
+        total_updated_weight = 0.0
         for particle in self.particles:
             if particle.weight <= 0:
                 continue
@@ -384,14 +403,56 @@ class ParticleFilter:
                 )
                 likelihood *= position_likelihood
                 particle.layouts[player] = layout_posterior
+            recent = particle.recent_draws.get(player)
+            same_as_recent_draw = bool(recent and recent[0] == tile)
+            if recent is not None:
+                likelihood *= self._temporal_discard_likelihood(
+                    recent,
+                    tile,
+                    slot,
+                    len(hand),
+                )
             if likelihood <= 0:
                 particle.weight = 0.0
                 continue
             particle.weight *= likelihood
+            total_updated_weight += particle.weight
+            if same_as_recent_draw:
+                same_draw_weight += particle.weight
             particle.strategies[player] = posterior
             hand.remove(tile)
+            particle.recent_draws.pop(player, None)
             compatible += 1
         self._observation_hits = compatible
+        if total_updated_weight > 0:
+            self.temporal_draw_probabilities[player] = same_draw_weight / total_updated_weight
+
+    @staticmethod
+    def _temporal_discard_likelihood(
+        recent: tuple[int, int | None, int, int],
+        discarded_tile: int,
+        slot: int | None,
+        hand_size: int,
+    ) -> float:
+        drawn_tile, insertion_gap, _event_index, previous_copies = recent
+        same_tile = drawn_tile == discarded_tile
+        if same_tile and previous_copies > 0:
+            # The observed value may be an older identical copy, so its slot
+            # does not identify the newly drawn physical tile.
+            raw = 0.52
+        elif slot is None or insertion_gap is None:
+            raw = 0.55 if same_tile else 0.45
+        else:
+            expected_slot = insertion_gap + 1
+            distance = abs(slot - expected_slot)
+            near = math.exp(-distance / 1.25)
+            if same_tile:
+                raw = 0.10 + 0.85 * near
+            else:
+                raw = 0.90 - 0.75 * near
+            raw = max(0.02, min(0.98, raw))
+        # Temper noisy physical observations so one mistaken slot cannot erase a hand.
+        return raw ** 0.05
 
     def _observe_remove(
         self,

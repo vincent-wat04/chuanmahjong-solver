@@ -41,6 +41,9 @@ class BaseAgent:
     def strategy_label(self) -> str:
         return "flexible"
 
+    def layout_hypothesis(self) -> str:
+        return "mps:asc"
+
 
 class RandomLegalAgent(BaseAgent):
     """Uniform legal baseline used to validate rules and information isolation."""
@@ -78,6 +81,9 @@ class RandomLegalAgent(BaseAgent):
         return None
 
     def strategy_label(self) -> str:
+        return "random"
+
+    def layout_hypothesis(self) -> str:
         return "random"
 
 
@@ -213,6 +219,9 @@ class RouteMixtureAgent(EfficiencyAgent):
         self.persistence = persistence
         self.temperature = temperature
         self.route = "flexible"
+        self.layout = (
+            "mps:asc", "msp:desc", "pms:asc", "psm:desc", "smp:asc", "spm:desc"
+        )[seed % 6]
 
     def _update_route(self, view: AgentView) -> None:
         hand = list(view.hand)
@@ -291,6 +300,9 @@ class RouteMixtureAgent(EfficiencyAgent):
 
     def strategy_label(self) -> str:
         return self.route
+
+    def layout_hypothesis(self) -> str:
+        return self.layout
 
 
 class LookaheadAgent(EfficiencyAgent):

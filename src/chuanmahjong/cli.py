@@ -38,6 +38,7 @@ HELP = """
   possession 玩家 牌       查看该玩家持有此牌数量的概率
   strategy 玩家            查看该玩家当前策略模式后验
   layout 玩家              查看该玩家理牌顺序后验
+  timing 玩家              查看最近弃牌为上一摸牌的后验概率
   state                     查看当前局面
   undo                      撤销上一事件
   save 路径 / load 路径
@@ -279,6 +280,16 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
                 key=lambda item: item[1],
                 reverse=True,
             )[:6]
+        )
+    elif command == "timing":
+        if len(args) != 1:
+            raise ValueError("用法：timing 玩家")
+        seat = _seat(args[0])
+        probability = session.inference.temporal_draw_probabilities.get(seat)
+        output = (
+            "尚无可用的摸牌-弃牌时间关联"
+            if probability is None
+            else f"最近弃牌与上一摸牌同值的后验概率：{probability:.1%}"
         )
     elif command == "state":
         output = _show_state(session)

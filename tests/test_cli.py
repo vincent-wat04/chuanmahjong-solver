@@ -19,6 +19,8 @@ def test_cli_minimal_flow(tmp_path):
     assert "fast=" in strategy_output
     session, layout_output, _ = run_command(session, "layout right")
     assert "random=" in layout_output or ":asc=" in layout_output
+    session, timing_output, _ = run_command(session, "timing right")
+    assert "时间关联" in timing_output
 
     path = tmp_path / "game.json"
     session, _, _ = run_command(session, f"save {path}")

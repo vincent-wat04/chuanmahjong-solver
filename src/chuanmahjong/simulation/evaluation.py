@@ -9,9 +9,10 @@ from typing import Callable
 
 from ..opponent_model import STRATEGY_MODES, StrategyPosteriorModel
 from ..rules import seats_for
+from ..stage import RoundStage
 from ..session import GameSession
 from .game import GameSimulator
-from .model import Agent, GameResult, GameTrace
+from .model import Agent, GameResult, GameTrace, ObservedEvent
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,24 @@ class ActionPredictionMetrics:
     top_three_accuracy: float
     uniform_legal_top_one: float
     uniform_legal_top_three: float
+
+
+@dataclass(frozen=True)
+class StageAblationReport:
+    games: int
+    hidden_mse_with_stage: float
+    hidden_mse_without_stage: float
+    action_nll_with_stage: float
+    action_nll_without_stage: float
+
+
+@dataclass(frozen=True)
+class PositionAblationReport:
+    games: int
+    hidden_mse_with_position: float
+    hidden_mse_without_position: float
+    action_nll_with_position: float
+    action_nll_without_position: float
 
 
 @dataclass(frozen=True)
@@ -122,6 +141,7 @@ def evaluate_hidden_hand_posterior(
     max_particles: int | None = None,
     seed: int = 0,
     max_events: int | None = None,
+    use_stage_prior: bool = True,
 ) -> HiddenHandMetrics:
     """Replay public events and score inferred tile counts against ground truth."""
     if not trace.initial_hand:
@@ -134,6 +154,8 @@ def evaluate_hidden_hand_posterior(
         max_particles=max_particles or particles * 4,
         seed=seed,
     )
+    if not use_stage_prior:
+        session.inference.stage_model.coefficients = {stage: 0.0 for stage in RoundStage}
     squared_error = 0.0
     exact_log_loss = 0.0
     observations = 0
@@ -223,6 +245,7 @@ def evaluate_action_predictions(
     seed: int = 0,
     max_events: int | None = None,
     strategy_model: StrategyPosteriorModel | None = None,
+    use_stage_prior: bool = True,
 ) -> ActionPredictionMetrics:
     """Evaluate next-discard posterior predictions on an observed trace."""
     session = GameSession(
@@ -233,6 +256,8 @@ def evaluate_action_predictions(
         max_particles=max_particles or particles * 4,
         seed=seed,
     )
+    if not use_stage_prior:
+        session.inference.stage_model.coefficients = {stage: 0.0 for stage in RoundStage}
     if strategy_model is not None:
         session.inference.strategy_model = strategy_model
         for particle in session.inference.particles:
@@ -341,3 +366,103 @@ def calibration_curve(
             )
         )
     return result
+
+
+def strip_position_observations(trace: GameTrace) -> GameTrace:
+    stripped = GameTrace(
+        observer=trace.observer,
+        player_count=trace.player_count,
+        dealer=trace.dealer,
+        initial_hand=trace.initial_hand,
+    )
+    stripped.observed = []
+    for observed in trace.observed:
+        event = dict(observed.event)
+        event.pop("insert", None)
+        event.pop("slot", None)
+        stripped.observed.append(ObservedEvent(observed.index, event))
+    stripped.truth = trace.truth.copy()
+    return stripped
+
+
+def evaluate_position_ablation(
+    traces: list[GameTrace],
+    *,
+    particles: int = 100,
+    max_events: int = 20,
+    seed: int = 0,
+) -> PositionAblationReport:
+    if not traces:
+        raise ValueError("位置消融轨迹不能为空")
+    hidden_with = []
+    hidden_without = []
+    action_with = []
+    action_without = []
+    for index, trace in enumerate(traces):
+        stripped = strip_position_observations(trace)
+        common = dict(
+            particles=particles,
+            max_particles=particles * 3,
+            seed=seed + index,
+            max_events=max_events,
+        )
+        hidden_with.append(evaluate_hidden_hand_posterior(trace, **common).tile_count_mse)
+        hidden_without.append(evaluate_hidden_hand_posterior(stripped, **common).tile_count_mse)
+        action_with.append(evaluate_action_predictions(trace, **common).negative_log_likelihood)
+        action_without.append(evaluate_action_predictions(stripped, **common).negative_log_likelihood)
+
+    def mean(values):
+        return sum(values) / len(values)
+
+    return PositionAblationReport(
+        games=len(traces),
+        hidden_mse_with_position=mean(hidden_with),
+        hidden_mse_without_position=mean(hidden_without),
+        action_nll_with_position=mean(action_with),
+        action_nll_without_position=mean(action_without),
+    )
+
+
+def evaluate_stage_ablation(
+    traces: list[GameTrace],
+    *,
+    particles: int = 100,
+    max_events: int = 40,
+    seed: int = 0,
+) -> StageAblationReport:
+    if not traces:
+        raise ValueError("阶段消融轨迹不能为空")
+    hidden_with = []
+    hidden_without = []
+    action_with = []
+    action_without = []
+    for index, trace in enumerate(traces):
+        common = dict(
+            particles=particles,
+            max_particles=particles * 3,
+            seed=seed + index,
+            max_events=max_events,
+        )
+        hidden_with.append(
+            evaluate_hidden_hand_posterior(trace, use_stage_prior=True, **common).tile_count_mse
+        )
+        hidden_without.append(
+            evaluate_hidden_hand_posterior(trace, use_stage_prior=False, **common).tile_count_mse
+        )
+        action_with.append(
+            evaluate_action_predictions(trace, use_stage_prior=True, **common).negative_log_likelihood
+        )
+        action_without.append(
+            evaluate_action_predictions(trace, use_stage_prior=False, **common).negative_log_likelihood
+        )
+
+    def mean(values):
+        return sum(values) / len(values)
+
+    return StageAblationReport(
+        games=len(traces),
+        hidden_mse_with_stage=mean(hidden_with),
+        hidden_mse_without_stage=mean(hidden_without),
+        action_nll_with_stage=mean(action_with),
+        action_nll_without_stage=mean(action_without),
+    )
