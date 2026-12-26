@@ -135,6 +135,34 @@ class StrategyPosteriorModel:
             self.call_likelihoods(tile=tile, call=call),
         )[1]
 
+    def position_route_likelihoods(
+        self,
+        *,
+        event_type: str,
+        tile: int,
+        row: list[int],
+        slot: int | None = None,
+    ) -> dict[str, float]:
+        likelihoods = {mode: 1.0 for mode in STRATEGY_MODES}
+        suit = tile_suit(tile)
+        suit_counts = {candidate: sum(tile_suit(value) == candidate for value in row) for candidate in "mps"}
+        dominant = max(suit_counts, key=suit_counts.get) if row else suit
+        for mode in ("pure_m", "pure_p", "pure_s"):
+            target = mode[-1]
+            if event_type == "discard":
+                likelihoods[mode] = 1.12 if suit != target else 0.62
+            elif event_type == "draw":
+                if suit == target and dominant == target:
+                    likelihoods[mode] = 1.12
+                elif suit != target and dominant == target:
+                    likelihoods[mode] = 0.88
+                else:
+                    likelihoods[mode] = 0.97
+        if event_type == "discard":
+            likelihoods["fast"] = 1.05
+            likelihoods["flexible"] = 1.02
+        return likelihoods
+
     def pass_hu_likelihoods(
         self,
         *,

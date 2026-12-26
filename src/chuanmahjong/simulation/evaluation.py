@@ -51,6 +51,8 @@ class PositionAblationReport:
     hidden_mse_without_position: float
     action_nll_with_position: float
     action_nll_without_position: float
+    hidden_mse_strong_position: float
+    action_nll_strong_position: float
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,8 @@ def evaluate_hidden_hand_posterior(
     seed: int = 0,
     max_events: int | None = None,
     use_stage_prior: bool = True,
+    position_mode: str = "none",
+    use_absence_evidence: bool = False,
 ) -> HiddenHandMetrics:
     """Replay public events and score inferred tile counts against ground truth."""
     if not trace.initial_hand:
@@ -153,7 +157,9 @@ def evaluate_hidden_hand_posterior(
         particles=particles,
         max_particles=max_particles or particles * 4,
         seed=seed,
+        position_mode=position_mode,
     )
+    session.inference.use_absence_evidence = use_absence_evidence
     if not use_stage_prior:
         session.inference.stage_model.coefficients = {stage: 0.0 for stage in RoundStage}
     squared_error = 0.0
@@ -246,6 +252,8 @@ def evaluate_action_predictions(
     max_events: int | None = None,
     strategy_model: StrategyPosteriorModel | None = None,
     use_stage_prior: bool = True,
+    position_mode: str = "none",
+    use_absence_evidence: bool = False,
 ) -> ActionPredictionMetrics:
     """Evaluate next-discard posterior predictions on an observed trace."""
     session = GameSession(
@@ -255,7 +263,9 @@ def evaluate_action_predictions(
         particles=particles,
         max_particles=max_particles or particles * 4,
         seed=seed,
+        position_mode=position_mode,
     )
+    session.inference.use_absence_evidence = use_absence_evidence
     if not use_stage_prior:
         session.inference.stage_model.coefficients = {stage: 0.0 for stage in RoundStage}
     if strategy_model is not None:
@@ -396,20 +406,35 @@ def evaluate_position_ablation(
         raise ValueError("位置消融轨迹不能为空")
     hidden_with = []
     hidden_without = []
+    hidden_strong = []
     action_with = []
     action_without = []
+    action_strong = []
     for index, trace in enumerate(traces):
-        stripped = strip_position_observations(trace)
         common = dict(
             particles=particles,
             max_particles=particles * 3,
             seed=seed + index,
             max_events=max_events,
         )
-        hidden_with.append(evaluate_hidden_hand_posterior(trace, **common).tile_count_mse)
-        hidden_without.append(evaluate_hidden_hand_posterior(stripped, **common).tile_count_mse)
-        action_with.append(evaluate_action_predictions(trace, **common).negative_log_likelihood)
-        action_without.append(evaluate_action_predictions(stripped, **common).negative_log_likelihood)
+        hidden_with.append(
+            evaluate_hidden_hand_posterior(trace, position_mode="weak", **common).tile_count_mse
+        )
+        hidden_without.append(
+            evaluate_hidden_hand_posterior(trace, position_mode="none", **common).tile_count_mse
+        )
+        hidden_strong.append(
+            evaluate_hidden_hand_posterior(trace, position_mode="strong", **common).tile_count_mse
+        )
+        action_with.append(
+            evaluate_action_predictions(trace, position_mode="weak", **common).negative_log_likelihood
+        )
+        action_without.append(
+            evaluate_action_predictions(trace, position_mode="none", **common).negative_log_likelihood
+        )
+        action_strong.append(
+            evaluate_action_predictions(trace, position_mode="strong", **common).negative_log_likelihood
+        )
 
     def mean(values):
         return sum(values) / len(values)
@@ -420,6 +445,8 @@ def evaluate_position_ablation(
         hidden_mse_without_position=mean(hidden_without),
         action_nll_with_position=mean(action_with),
         action_nll_without_position=mean(action_without),
+        hidden_mse_strong_position=mean(hidden_strong),
+        action_nll_strong_position=mean(action_strong),
     )
 
 

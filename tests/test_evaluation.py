@@ -116,6 +116,8 @@ def test_position_ablation_runs_on_identical_trace():
     assert report.hidden_mse_without_position >= 0
     assert report.action_nll_with_position >= 0
     assert report.action_nll_without_position >= 0
+    assert report.hidden_mse_strong_position >= 0
+    assert report.action_nll_strong_position >= 0
 
 
 def test_stage_ablation_runs_on_identical_trace():

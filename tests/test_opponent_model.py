@@ -70,3 +70,21 @@ def test_public_target_suit_depletion_reduces_pure_route_probability():
     after = model.initial(hand, state, "right")
     assert after["pure_p"] < before["pure_p"]
     assert after["fast"] > before["fast"]
+
+
+def test_position_emission_directly_supports_pure_suit_route():
+    model = StrategyPosteriorModel()
+    row = parse_tiles("123m2345678999p")
+    off_suit = model.position_route_likelihoods(
+        event_type="discard",
+        tile=parse_tile("1m"),
+        row=row,
+        slot=1,
+    )
+    target_suit = model.position_route_likelihoods(
+        event_type="discard",
+        tile=parse_tile("5p"),
+        row=row,
+        slot=8,
+    )
+    assert off_suit["pure_p"] > target_suit["pure_p"]

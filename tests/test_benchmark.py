@@ -57,4 +57,6 @@ def test_position_decision_benchmark_is_paired():
     )
     assert report.games == 1
     assert report.paired_score_ci[0] <= report.paired_score_difference <= report.paired_score_ci[1]
+    assert report.strong_paired_score_ci[0] <= report.strong_paired_score_difference <= report.strong_paired_score_ci[1]
     assert 0 <= report.with_position_override_rate <= 1
+    assert 0 <= report.strong_position_override_rate <= 1

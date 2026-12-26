@@ -327,14 +327,20 @@ class PositionDecisionReport:
     games: int
     with_position_average_score: float
     without_position_average_score: float
+    strong_position_average_score: float
     paired_score_difference: float
     paired_score_ci: tuple[float, float]
+    strong_paired_score_difference: float
+    strong_paired_score_ci: tuple[float, float]
     with_position_win_rate: float
     without_position_win_rate: float
+    strong_position_win_rate: float
     with_position_deal_ins: float
     without_position_deal_ins: float
+    strong_position_deal_ins: float
     with_position_override_rate: float
     without_position_override_rate: float
+    strong_position_override_rate: float
 
 
 def run_position_decision_benchmark(
@@ -346,8 +352,10 @@ def run_position_decision_benchmark(
 ) -> PositionDecisionReport:
     with_results = []
     without_results = []
+    strong_results = []
     with_decisions = with_overrides = 0
     without_decisions = without_overrides = 0
+    strong_decisions = strong_overrides = 0
     for index in range(games):
         game_seed = seed + index
         with_agent = HybridSolverAgent(
@@ -358,6 +366,7 @@ def run_position_decision_benchmark(
             horizon=4,
             opponent_action_limit=4,
             use_position_information=True,
+            position_mode="weak",
         )
         without_agent = HybridSolverAgent(
             seed=game_seed + 40,
@@ -367,6 +376,17 @@ def run_position_decision_benchmark(
             horizon=4,
             opponent_action_limit=4,
             use_position_information=False,
+            position_mode="none",
+        )
+        strong_agent = HybridSolverAgent(
+            seed=game_seed + 40,
+            particles=particles,
+            max_particles=particles * 3,
+            rollouts=rollouts,
+            horizon=4,
+            opponent_action_limit=4,
+            use_position_information=True,
+            position_mode="strong",
         )
         with_results.append(
             GameSimulator(
@@ -382,14 +402,25 @@ def run_position_decision_benchmark(
                 seed=game_seed,
             ).play()
         )
+        strong_results.append(
+            GameSimulator(
+                {"self": strong_agent, **_opponents(game_seed + 50)},
+                player_count=3,
+                seed=game_seed,
+            ).play()
+        )
         with_decisions += with_agent.decisions
         with_overrides += with_agent.overrides
         without_decisions += without_agent.decisions
         without_overrides += without_agent.overrides
+        strong_decisions += strong_agent.decisions
+        strong_overrides += strong_agent.overrides
 
     with_scores = [dict(result.net_scores)["self"] for result in with_results]
     without_scores = [dict(result.net_scores)["self"] for result in without_results]
+    strong_scores = [dict(result.net_scores)["self"] for result in strong_results]
     differences = [left - right for left, right in zip(with_scores, without_scores)]
+    strong_differences = [left - right for left, right in zip(strong_scores, without_scores)]
 
     def mean(values):
         return sum(values) / len(values)
@@ -398,14 +429,22 @@ def run_position_decision_benchmark(
         games=games,
         with_position_average_score=mean(with_scores),
         without_position_average_score=mean(without_scores),
+        strong_position_average_score=mean(strong_scores),
         paired_score_difference=mean(differences),
         paired_score_ci=paired_bootstrap_interval(differences, seed=seed + 3_000_000),
+        strong_paired_score_difference=mean(strong_differences),
+        strong_paired_score_ci=paired_bootstrap_interval(
+            strong_differences, seed=seed + 4_000_000
+        ),
         with_position_win_rate=mean([float("self" in result.winners) for result in with_results]),
         without_position_win_rate=mean([float("self" in result.winners) for result in without_results]),
+        strong_position_win_rate=mean([float("self" in result.winners) for result in strong_results]),
         with_position_deal_ins=mean([dict(result.deal_ins).get("self", 0) for result in with_results]),
         without_position_deal_ins=mean([dict(result.deal_ins).get("self", 0) for result in without_results]),
+        strong_position_deal_ins=mean([dict(result.deal_ins).get("self", 0) for result in strong_results]),
         with_position_override_rate=with_overrides / with_decisions if with_decisions else 0.0,
         without_position_override_rate=without_overrides / without_decisions if without_decisions else 0.0,
+        strong_position_override_rate=strong_overrides / strong_decisions if strong_decisions else 0.0,
     )
 
 def paired_bootstrap_interval(

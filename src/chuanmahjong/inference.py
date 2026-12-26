@@ -9,7 +9,11 @@ from functools import lru_cache
 from typing import Any
 
 from .hand import is_win, steps_to_ready
-from .layout_model import LAYOUT_HYPOTHESES, LayoutPosteriorModel
+from .layout_model import (
+    LAYOUT_HYPOTHESES,
+    LayoutPosteriorModel,
+    PositionMode,
+)
 from .opponent_model import (
     STRATEGY_MODES,
     DiscardFeatures,
@@ -70,6 +74,9 @@ class Particle:
     strategies: dict[str, dict[str, float]] = field(default_factory=dict)
     layouts: dict[str, dict[str, float]] = field(default_factory=dict)
     recent_draws: dict[str, tuple[int, int | None, int, int]] = field(default_factory=dict)
+    rows: dict[str, list[int]] = field(default_factory=dict)
+    layout_styles: dict[str, str] = field(default_factory=dict)
+    position_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def clone(self) -> "Particle":
         return Particle(
@@ -79,14 +86,25 @@ class Particle:
             strategies={seat: probabilities.copy() for seat, probabilities in self.strategies.items()},
             layouts={seat: probabilities.copy() for seat, probabilities in self.layouts.items()},
             recent_draws=self.recent_draws.copy(),
+            rows={seat: row.copy() for seat, row in self.rows.items()},
+            layout_styles=self.layout_styles.copy(),
+            position_history={
+                seat: [event.copy() for event in events]
+                for seat, events in self.position_history.items()
+            },
         )
 
     def signature(self) -> tuple[tuple[int, ...], ...]:
         # The wall is implied by opponent hands and known tile totals.
-        return tuple(
+        hand_signature = tuple(
             tuple(sorted(self.hands[seat]))
             for seat in sorted(self.hands)
         )
+        row_signature = tuple(
+            tuple(self.rows.get(seat, ()))
+            for seat in sorted(self.hands)
+        )
+        return hand_signature + row_signature
 
 
 @dataclass(frozen=True)
@@ -119,6 +137,8 @@ class ParticleFilter:
         seed: int = 0,
         max_size: int | None = None,
         record_history: bool = False,
+        position_mode: PositionMode | str = PositionMode.NONE,
+        use_absence_evidence: bool = False,
     ):
         if size < 100:
             raise ValueError("粒子数量至少为 100")
@@ -127,7 +147,9 @@ class ParticleFilter:
         self.size = size
         self.random = random.Random(seed)
         self.strategy_model = StrategyPosteriorModel()
-        self.layout_model = LayoutPosteriorModel()
+        self.position_mode = PositionMode(position_mode)
+        self.use_absence_evidence = use_absence_evidence
+        self.layout_model = LayoutPosteriorModel(mode=self.position_mode)
         self.stage_model = StagePriorModel()
         self.current_stage = assess_stage(state).stage
         self.particles: list[Particle] = []
@@ -197,6 +219,20 @@ class ParticleFilter:
                 seat: self.layout_model.initial()
                 for seat in self.opponents
             }
+            layout_styles = {
+                seat: self.layout_model.sample_style(layouts[seat], self.random)
+                for seat in self.opponents
+            }
+            rows = (
+                {
+                    seat: self.layout_model.initial_row(
+                        hands[seat], layout_styles[seat], self.random
+                    )
+                    for seat in self.opponents
+                }
+                if self.position_mode != PositionMode.NONE
+                else {}
+            )
             self.particles.append(
                 Particle(
                     hands=hands,
@@ -204,6 +240,9 @@ class ParticleFilter:
                     weight=1 / target,
                     strategies=strategies,
                     layouts=layouts,
+                    rows=rows,
+                    layout_styles=layout_styles,
+                    position_history={seat: [] for seat in self.opponents},
                 )
             )
 
@@ -240,7 +279,9 @@ class ParticleFilter:
         self._observation_hits = None
 
         if kind == "draw":
-            self._observe_draw(player, event.get("tile"), event.get("insert"))
+            if state.last_discard is not None and self.use_absence_evidence:
+                self._observe_closed_response_window(state)
+            self._observe_draw(player, event.get("tile"), event.get("insert"), state)
         elif kind == "discard" and player != "self":
             self._observe_discard(player, event["tile"], state, event.get("slot"))
         elif kind == "peng" and player != "self":
@@ -310,11 +351,60 @@ class ParticleFilter:
         if self.record_history:
             self._append_history(kind, self._last_ancestors)
 
+    def _observe_closed_response_window(self, state: GameState) -> None:
+        """Use the absence of hu/peng/gang before the next draw as soft evidence."""
+        if state.last_discard is None:
+            return
+        source, tile = state.last_discard
+        for particle in self.particles:
+            if particle.weight <= 0:
+                continue
+            for seat in self.opponents:
+                player = state.players[seat]
+                if seat == source or not player.active:
+                    continue
+                hand = particle.hands[seat]
+                prior = self.strategy_model.predict(
+                    particle.strategies.get(seat), hand, state, seat
+                )
+                likelihoods = {mode: 1.0 for mode in STRATEGY_MODES}
+                count = hand.count(tile)
+                if count >= 2 and (not player.dingque or tile_suit(tile) != player.dingque):
+                    peng = self.strategy_model.call_likelihoods(tile=tile, call="peng")
+                    for mode in STRATEGY_MODES:
+                        likelihoods[mode] *= max(0.02, 1.0 - peng[mode])
+                if count >= 3 and (not player.dingque or tile_suit(tile) != player.dingque):
+                    gang = self.strategy_model.call_likelihoods(tile=tile, call="gang")
+                    for mode in STRATEGY_MODES:
+                        likelihoods[mode] *= max(0.02, 1.0 - gang[mode])
+                can_win = count < 4 and is_win(
+                    hand + [tile], player.open_meld_count, player.dingque
+                )
+                if can_win and seat not in state.passed_hu:
+                    route_values = self.strategy_model.route_values(hand, state, seat)
+                    passes = self.strategy_model.pass_hu_likelihoods(
+                        can_win=True,
+                        future_value=max(route_values.values()),
+                        route_values=route_values,
+                    )
+                    for mode in STRATEGY_MODES:
+                        likelihoods[mode] *= passes[mode]
+                tempered = {
+                    mode: max(1e-12, value) ** 0.25
+                    for mode, value in likelihoods.items()
+                }
+                marginal, posterior = self.strategy_model.update_from_action(
+                    prior, tempered
+                )
+                particle.weight *= marginal
+                particle.strategies[seat] = posterior
+
     def _observe_draw(
         self,
         player: str,
         known_tile: int | None,
         insertion: str | int | None = None,
+        state: GameState | None = None,
     ) -> None:
         if player == "self":
             if known_tile is None:
@@ -356,6 +446,39 @@ class ParticleFilter:
             gap = None
             if insertion is not None:
                 gap = self.layout_model._parse_position(insertion, prefix="g")
+            row: list[int] = []
+            if self.position_mode != PositionMode.NONE:
+                row = particle.rows.setdefault(player, hand_before.copy())
+                style = particle.layout_styles.get(player, "random")
+                if gap is None:
+                    expected_gaps = self.layout_model.expected_insertion_gaps(
+                        row, tile, style
+                    )
+                    gap = self.random.choice(expected_gaps)
+                gap = max(0, min(len(row), gap))
+                row.insert(gap, tile)
+                particle.position_history.setdefault(player, []).append(
+                    {"type": "draw", "tile": tile, "gap": gap}
+                )
+                route_prior = (
+                    self.strategy_model.predict(
+                        particle.strategies.get(player),
+                        hand,
+                        state,
+                        player,
+                    )
+                    if state is not None
+                    else particle.strategies.get(player)
+                )
+                if route_prior:
+                    route_likelihoods = self.strategy_model.position_route_likelihoods(
+                        event_type="draw", tile=tile, row=row
+                    )
+                    marginal_route, route_posterior = self.strategy_model.update_from_action(
+                        route_prior, route_likelihoods
+                    )
+                    particle.weight *= marginal_route ** self.layout_model.evidence_power
+                    particle.strategies[player] = route_posterior
             particle.recent_draws[player] = (
                 tile,
                 gap,
@@ -393,6 +516,13 @@ class ParticleFilter:
                 player,
                 prior,
             )
+            row = (
+                particle.rows.setdefault(player, hand.copy())
+                if self.position_mode != PositionMode.NONE
+                else []
+            )
+            row_candidates = [index for index, value in enumerate(row) if value == tile]
+            removal_index = row_candidates[0] if row_candidates else 0
             if slot is not None:
                 layout_prior = particle.layouts.get(player) or self.layout_model.initial()
                 position_likelihood, layout_posterior = self.layout_model.discard_update(
@@ -403,6 +533,11 @@ class ParticleFilter:
                 )
                 likelihood *= position_likelihood
                 particle.layouts[player] = layout_posterior
+                if self.position_mode == PositionMode.STRONG:
+                    ordered_likelihood, removal_index = self.layout_model.ordered_discard_likelihood(
+                        row, tile, slot
+                    )
+                    likelihood *= ordered_likelihood ** self.layout_model.evidence_power
             recent = particle.recent_draws.get(player)
             same_as_recent_draw = bool(recent and recent[0] == tile)
             if recent is not None:
@@ -412,6 +547,14 @@ class ParticleFilter:
                     slot,
                     len(hand),
                 )
+            if self.position_mode != PositionMode.NONE:
+                route_likelihoods = self.strategy_model.position_route_likelihoods(
+                    event_type="discard", tile=tile, row=row, slot=slot
+                )
+                route_marginal, posterior = self.strategy_model.update_from_action(
+                    posterior, route_likelihoods
+                )
+                likelihood *= route_marginal ** self.layout_model.evidence_power
             if likelihood <= 0:
                 particle.weight = 0.0
                 continue
@@ -421,14 +564,28 @@ class ParticleFilter:
                 same_draw_weight += particle.weight
             particle.strategies[player] = posterior
             hand.remove(tile)
+            if row:
+                if removal_index >= len(row) or row[removal_index] != tile:
+                    candidates = [index for index, value in enumerate(row) if value == tile]
+                    if candidates:
+                        removal_index = min(
+                            candidates,
+                            key=lambda index: abs(index - min(removal_index, len(row) - 1)),
+                        )
+                if 0 <= removal_index < len(row):
+                    row.pop(removal_index)
+            if self.position_mode != PositionMode.NONE:
+                particle.position_history.setdefault(player, []).append(
+                    {"type": "discard", "tile": tile, "slot": slot}
+                )
             particle.recent_draws.pop(player, None)
             compatible += 1
         self._observation_hits = compatible
         if total_updated_weight > 0:
             self.temporal_draw_probabilities[player] = same_draw_weight / total_updated_weight
 
-    @staticmethod
     def _temporal_discard_likelihood(
+        self,
         recent: tuple[int, int | None, int, int],
         discarded_tile: int,
         slot: int | None,
@@ -452,7 +609,9 @@ class ParticleFilter:
                 raw = 0.90 - 0.75 * near
             raw = max(0.02, min(0.98, raw))
         # Temper noisy physical observations so one mistaken slot cannot erase a hand.
-        return raw ** 0.05
+        if self.position_mode == PositionMode.NONE:
+            return 1.0
+        return raw ** self.layout_model.settings.temporal_evidence_power
 
     def _observe_remove(
         self,
@@ -472,6 +631,19 @@ class ParticleFilter:
                 continue
             for _ in range(amount):
                 hand.remove(tile)
+            row = (
+                particle.rows.setdefault(player, hand.copy())
+                if self.position_mode != PositionMode.NONE
+                else []
+            )
+            for _ in range(amount):
+                candidates = [index for index, value in enumerate(row) if value == tile]
+                if candidates:
+                    row.pop(candidates[0])
+            if self.position_mode != PositionMode.NONE:
+                particle.position_history.setdefault(player, []).append(
+                    {"type": "remove", "tile": tile, "amount": amount}
+                )
             prior = self.strategy_model.predict(
                 particle.strategies.get(player),
                 hand,
@@ -848,6 +1020,19 @@ class ParticleFilter:
 
             before = self._location_log_score(first_tiles, profile[first])
             before += self._location_log_score(second_tiles, profile[second])
+            if self.position_mode == PositionMode.STRONG:
+                for location in (first, second):
+                    if location == "wall" or particle.layout_styles.get(location) == "random":
+                        continue
+                    _, replay_likelihood = self.layout_model.replay_history(
+                        particle.hands[location],
+                        particle.position_history.get(location, []),
+                        particle.layout_styles[location],
+                        self.random,
+                    )
+                    before += self.layout_model.evidence_power * math.log(
+                        max(1e-300, replay_likelihood)
+                    )
             first_tiles[first_index], second_tiles[second_index] = (
                 second_tiles[second_index],
                 first_tiles[first_index],
@@ -860,12 +1045,29 @@ class ParticleFilter:
                 continue
             after = self._location_log_score(first_tiles, profile[first])
             after += self._location_log_score(second_tiles, profile[second])
+            proposed_rows: dict[str, list[int]] = {}
+            if self.position_mode == PositionMode.STRONG:
+                for location in (first, second):
+                    if location == "wall" or particle.layout_styles.get(location) == "random":
+                        continue
+                    proposed_row, replay_likelihood = self.layout_model.replay_history(
+                        particle.hands[location],
+                        particle.position_history.get(location, []),
+                        particle.layout_styles[location],
+                        self.random,
+                    )
+                    proposed_rows[location] = proposed_row
+                    after += self.layout_model.evidence_power * math.log(
+                        max(1e-300, replay_likelihood)
+                    )
             if after < before and self.random.random() >= math.exp(max(-30.0, after - before)):
                 first_tiles[first_index], second_tiles[second_index] = (
                     second_tiles[second_index],
                     first_tiles[first_index],
                 )
                 continue
+            for location, proposed_row in proposed_rows.items():
+                particle.rows[location] = proposed_row
             for location in (first, second):
                 if location == "wall":
                     continue
@@ -1004,6 +1206,29 @@ class ParticleFilter:
             return {}
         return {tile: probability / total for tile, probability in result.items()}
 
+    def position_composition(self, seat: str) -> dict[str, Any]:
+        if seat not in self.opponents:
+            raise ValueError("只能查询对手位置组成")
+        expected_suits = {suit: 0.0 for suit in "mps"}
+        max_slots = max((len(particle.rows.get(seat, [])) for particle in self.particles), default=0)
+        zones = [{suit: 0.0 for suit in "mps"} for _ in range(max_slots)]
+        slot_weights = [0.0] * max_slots
+        for particle in self.particles:
+            for tile in particle.hands[seat]:
+                expected_suits[tile_suit(tile)] += particle.weight
+            row = particle.rows.get(seat, [])
+            for slot, tile in enumerate(row):
+                zones[slot][tile_suit(tile)] += particle.weight
+                slot_weights[slot] += particle.weight
+        normalized_zones = [
+            {
+                suit: values[suit] / slot_weights[index] if slot_weights[index] else 0.0
+                for suit in "mps"
+            }
+            for index, values in enumerate(zones)
+        ]
+        return {"expected_suit_counts": expected_suits, "slot_suit_probabilities": normalized_zones}
+
     def layout_probabilities(self, seat: str) -> dict[str, float]:
         if seat not in self.opponents:
             raise ValueError("只能查询对手理牌模式")
@@ -1099,6 +1324,20 @@ class ParticleFilter:
                 other: self.layout_model.initial()
                 for other in self.opponents
             }
+            styles = {
+                other: self.layout_model.sample_style(layouts[other], self.random)
+                for other in self.opponents
+            }
+            rows = (
+                {
+                    other: self.layout_model.initial_row(
+                        hands[other], styles[other], self.random
+                    )
+                    for other in self.opponents
+                }
+                if self.position_mode != PositionMode.NONE
+                else {}
+            )
             result.append(
                 Particle(
                     hands=hands,
@@ -1106,6 +1345,9 @@ class ParticleFilter:
                     weight=1 / count,
                     strategies=strategies,
                     layouts=layouts,
+                    rows=rows,
+                    layout_styles=styles,
+                    position_history={other: [] for other in self.opponents},
                 )
             )
         return result

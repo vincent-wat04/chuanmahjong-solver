@@ -353,6 +353,7 @@ class BayesianSolverAgent(EfficiencyAgent):
         horizon: int = 5,
         opponent_action_limit: int = 4,
         use_position_information: bool = True,
+        position_mode: str = "none",
     ):
         super().__init__(seed=seed)
         self.particles = particles
@@ -361,6 +362,7 @@ class BayesianSolverAgent(EfficiencyAgent):
         self.horizon = horizon
         self.opponent_action_limit = opponent_action_limit
         self.use_position_information = use_position_information
+        self.position_mode = position_mode if use_position_information else "none"
         self.session: GameSession | None = None
 
     def start_game(
@@ -380,6 +382,7 @@ class BayesianSolverAgent(EfficiencyAgent):
             particles=self.particles,
             max_particles=self.max_particles,
             seed=self.random.randrange(1 << 30),
+            position_mode=self.position_mode,
         )
 
     def observe_event(self, event: dict) -> None:
@@ -436,6 +439,7 @@ class HybridSolverAgent(BayesianSolverAgent):
         confidence_z: float = 1.64,
         downside_weight: float = 0.25,
         use_position_information: bool = True,
+        position_mode: str = "none",
     ):
         super().__init__(
             seed=seed,
@@ -445,6 +449,7 @@ class HybridSolverAgent(BayesianSolverAgent):
             horizon=horizon,
             opponent_action_limit=opponent_action_limit,
             use_position_information=use_position_information,
+            position_mode=position_mode,
         )
         self.confidence_z = confidence_z
         self.downside_weight = downside_weight

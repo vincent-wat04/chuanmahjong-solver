@@ -25,7 +25,7 @@ SEAT_ALIASES = {
 
 HELP = """
 命令：
-  new [players=3|4] [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
+  new [players=3|4] [position=none|weak|strong] [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
       新开一局。牌可写成 123m456p789s，也可逐张输入。
   dingque 玩家 m|p|s
   draw 玩家 牌|? [insert=g5]
@@ -38,6 +38,7 @@ HELP = """
   possession 玩家 牌       查看该玩家持有此牌数量的概率
   strategy 玩家            查看该玩家当前策略模式后验
   layout 玩家              查看该玩家理牌顺序后验
+  composition 玩家         查看花色张数和各槽位花色概率
   timing 玩家              查看最近弃牌为上一摸牌的后验概率
   state                     查看当前局面
   undo                      撤销上一事件
@@ -71,7 +72,7 @@ def _options(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
 def _show_state(session: GameSession) -> str:
     state = session.state
     lines = [
-        f"人数：{state.player_count}  庄家：{state.dealer}  牌墙：{state.wall_remaining}  已胡：{', '.join(state.winners) or '无'}",
+        f"人数：{state.player_count}  庄家：{state.dealer}  牌墙：{state.wall_remaining}  位置：{session.position_mode}  已胡：{', '.join(state.winners) or '无'}",
         f"己方手牌（{len(state.own.hand or [])}）：{format_tiles(state.own.hand or [])}",
     ]
     for seat in state.seats:
@@ -116,6 +117,9 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         particles = int(options.get("particles", "1500"))
         max_particles = int(options.get("max_particles", str(min(12_000, particles * 4))))
         seed = int(options.get("seed", "0"))
+        position_mode = options.get("position", "none").lower()
+        if position_mode not in {"none", "weak", "strong"}:
+            raise ValueError("position 必须是 none、weak 或 strong")
         session = GameSession(
             hand,
             dealer,
@@ -123,6 +127,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
             particles=particles,
             max_particles=max_particles,
             seed=seed,
+            position_mode=position_mode,
         )
         return session, "新对局已建立。\n" + _show_state(session), False
 
@@ -281,6 +286,22 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
                 reverse=True,
             )[:6]
         )
+    elif command == "composition":
+        if len(args) != 1:
+            raise ValueError("用法：composition 玩家")
+        seat = _seat(args[0])
+        composition = session.inference.position_composition(seat)
+        expected = composition["expected_suit_counts"]
+        zones = composition["slot_suit_probabilities"]
+        expected_line = "  ".join(
+            f"{SUIT_NAMES[suit]}≈{expected[suit]:.1f}张" for suit in "mps"
+        )
+        zone_lines = [
+            f"slot {index + 1}: "
+            + " ".join(f"{suit}={probability:.0%}" for suit, probability in values.items())
+            for index, values in enumerate(zones)
+        ]
+        output = expected_line + ("\n" + "\n".join(zone_lines) if zone_lines else "")
     elif command == "timing":
         if len(args) != 1:
             raise ValueError("用法：timing 玩家")

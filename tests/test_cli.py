@@ -3,7 +3,7 @@ from chuanmahjong.cli import run_command
 
 def test_cli_minimal_flow(tmp_path):
     session, output, done = run_command(
-        None, "new dealer=self particles=200 123456m258p34679s"
+        None, "new dealer=self position=strong particles=200 123456m258p34679s"
     )
     assert session is not None and not done
     session, _, _ = run_command(session, "dingque self p")
@@ -19,6 +19,8 @@ def test_cli_minimal_flow(tmp_path):
     assert "fast=" in strategy_output
     session, layout_output, _ = run_command(session, "layout right")
     assert "random=" in layout_output or ":asc=" in layout_output
+    session, composition_output, _ = run_command(session, "composition right")
+    assert "万≈" in composition_output
     session, timing_output, _ = run_command(session, "timing right")
     assert "时间关联" in timing_output
 
@@ -27,3 +29,4 @@ def test_cli_minimal_flow(tmp_path):
     loaded, output, _ = run_command(None, f"load {path}")
     assert loaded is not None
     assert loaded.state.own.dingque == "p"
+    assert loaded.position_mode == "strong"
