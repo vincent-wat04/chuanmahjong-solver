@@ -21,6 +21,8 @@ class GameSession:
         particles: int = 1500,
         max_particles: int | None = None,
         seed: int = 0,
+        record_history: bool = False,
+        position_mode: str = "none",
     ):
         self.initial_hand = own_hand.copy()
         self.dealer = dealer
@@ -28,6 +30,8 @@ class GameSession:
         self.particle_count = particles
         self.max_particles = max_particles or min(12_000, particles * 4)
         self.seed = seed
+        self.record_history = record_history
+        self.position_mode = position_mode
         self.events: list[dict[str, Any]] = []
         self.state = GameState.new(self.initial_hand, dealer, player_count)
         self.inference = ParticleFilter(
@@ -35,6 +39,8 @@ class GameSession:
             particles,
             seed,
             max_size=self.max_particles,
+            record_history=self.record_history,
+            position_mode=self.position_mode,
         )
         self.last_warning: str | None = None
 
@@ -66,12 +72,14 @@ class GameSession:
         return removed
 
     def _rebuild(self, events: list[dict[str, Any]]) -> None:
-        self.state = GameState.new(self.initial_hand, self.dealer)
+        self.state = GameState.new(self.initial_hand, self.dealer, self.player_count)
         self.inference = ParticleFilter(
             self.state,
             self.particle_count,
             self.seed,
             max_size=self.max_particles,
+            record_history=self.record_history,
+            position_mode=self.position_mode,
         )
         self.events = []
         for event in events:
@@ -79,13 +87,14 @@ class GameSession:
 
     def save(self, path: str | Path) -> None:
         data = {
-            "version": 3,
+            "version": 4,
             "initial_hand": self.initial_hand,
             "dealer": self.dealer,
             "player_count": self.player_count,
             "particles": self.particle_count,
             "max_particles": self.max_particles,
             "seed": self.seed,
+            "position_mode": self.position_mode,
             "events": self.events,
         }
         Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -100,6 +109,7 @@ class GameSession:
             particles=data.get("particles", 1500),
             max_particles=data.get("max_particles"),
             seed=data.get("seed", 0),
+            position_mode=data.get("position_mode", "weak"),
         )
         for event in data.get("events", []):
             session.record(event)

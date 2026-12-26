@@ -6,6 +6,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from .rollout import AdaptiveRolloutBudget
 from .session import GameSession
 from .strategy import StrategyEngine, format_recommendations
 from .tiles import SUIT_NAMES, format_tile, format_tiles, parse_tile, parse_tiles
@@ -24,7 +25,7 @@ SEAT_ALIASES = {
 
 HELP = """
 命令：
-  new [players=3|4] [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
+  new [players=3|4] [position=none|weak|strong] [dealer=玩家] [particles=1500] [max_particles=6000] 牌...
       新开一局。牌可写成 123m456p789s，也可逐张输入。
   dingque 玩家 m|p|s
   draw 玩家 牌|? [insert=g5]
@@ -33,8 +34,12 @@ HELP = """
   gang 玩家 牌 ming|an|add [来源玩家]
   hu 玩家 [牌]
   pass 玩家 hu              记录该玩家对最近弃牌没有胡
-  ask [limit=5] [rollouts=60] [horizon=8]
+  ask [mode=fixed|adaptive|hybrid] [limit=5] [rollouts=60] [max_rollouts=1000] [horizon=8] [opponent_actions=6]
   possession 玩家 牌       查看该玩家持有此牌数量的概率
+  strategy 玩家            查看该玩家当前策略模式后验
+  layout 玩家              查看该玩家理牌顺序后验
+  composition 玩家         查看花色张数和各槽位花色概率
+  timing 玩家              查看最近弃牌为上一摸牌的后验概率
   state                     查看当前局面
   undo                      撤销上一事件
   save 路径 / load 路径
@@ -67,7 +72,7 @@ def _options(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
 def _show_state(session: GameSession) -> str:
     state = session.state
     lines = [
-        f"人数：{state.player_count}  庄家：{state.dealer}  牌墙：{state.wall_remaining}  已胡：{', '.join(state.winners) or '无'}",
+        f"人数：{state.player_count}  庄家：{state.dealer}  牌墙：{state.wall_remaining}  位置：{session.position_mode}  已胡：{', '.join(state.winners) or '无'}",
         f"己方手牌（{len(state.own.hand or [])}）：{format_tiles(state.own.hand or [])}",
     ]
     for seat in state.seats:
@@ -112,6 +117,9 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         particles = int(options.get("particles", "1500"))
         max_particles = int(options.get("max_particles", str(min(12_000, particles * 4))))
         seed = int(options.get("seed", "0"))
+        position_mode = options.get("position", "none").lower()
+        if position_mode not in {"none", "weak", "strong"}:
+            raise ValueError("position 必须是 none、weak 或 strong")
         session = GameSession(
             hand,
             dealer,
@@ -119,6 +127,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
             particles=particles,
             max_particles=max_particles,
             seed=seed,
+            position_mode=position_mode,
         )
         return session, "新对局已建立。\n" + _show_state(session), False
 
@@ -205,11 +214,41 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
     elif command == "ask":
         _, options = _options(args)
         engine = StrategyEngine(session.inference)
-        recommendations = engine.recommend_discards(
-            session.state,
-            rollout_count=int(options.get("rollouts", "60")),
-            horizon=int(options.get("horizon", "8")),
-        )
+        horizon = int(options.get("horizon", "8"))
+        opponent_actions = int(options.get("opponent_actions", "6"))
+        mode = options.get("mode", "fixed").lower()
+        if options.get("adaptive", "false").lower() in {"1", "true", "yes"}:
+            mode = "adaptive"
+        if mode not in {"fixed", "adaptive", "hybrid"}:
+            raise ValueError("ask mode 必须是 fixed、adaptive 或 hybrid")
+        if mode == "hybrid":
+            recommendations = engine.recommend_discards_hybrid(
+                session.state,
+                rollout_count=int(options.get("rollouts", "30")),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+                confidence_z=float(options.get("confidence_z", "1.64")),
+                downside_weight=float(options.get("downside_weight", "0.25")),
+                max_candidates=int(options.get("max_candidates", "4")),
+            )
+        elif mode == "adaptive":
+            recommendations = engine.recommend_discards_adaptive(
+                session.state,
+                budget=AdaptiveRolloutBudget(
+                    initial_per_action=int(options.get("rollouts", "50")),
+                    batch_size=int(options.get("batch", "50")),
+                    max_per_action=int(options.get("max_rollouts", "1000")),
+                ),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+            )
+        else:
+            recommendations = engine.recommend_discards(
+                session.state,
+                rollout_count=int(options.get("rollouts", "60")),
+                horizon=horizon,
+                opponent_action_limit=opponent_actions,
+            )
         output = format_recommendations(recommendations, int(options.get("limit", "5")))
     elif command == "possession":
         if len(args) != 2:
@@ -221,6 +260,58 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         else:
             distribution = session.inference.tile_possession(seat, tile)
             output = "  ".join(f"{amount}张={probability:.1%}" for amount, probability in distribution.items())
+    elif command == "strategy":
+        if len(args) != 1:
+            raise ValueError("用法：strategy 玩家")
+        seat = _seat(args[0])
+        probabilities = session.inference.strategy_probabilities(seat)
+        output = "  ".join(
+            f"{mode}={probability:.1%}"
+            for mode, probability in sorted(
+                probabilities.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+        )
+    elif command == "layout":
+        if len(args) != 1:
+            raise ValueError("用法：layout 玩家")
+        seat = _seat(args[0])
+        probabilities = session.inference.layout_probabilities(seat)
+        output = "  ".join(
+            f"{mode}={probability:.1%}"
+            for mode, probability in sorted(
+                probabilities.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:6]
+        )
+    elif command == "composition":
+        if len(args) != 1:
+            raise ValueError("用法：composition 玩家")
+        seat = _seat(args[0])
+        composition = session.inference.position_composition(seat)
+        expected = composition["expected_suit_counts"]
+        zones = composition["slot_suit_probabilities"]
+        expected_line = "  ".join(
+            f"{SUIT_NAMES[suit]}≈{expected[suit]:.1f}张" for suit in "mps"
+        )
+        zone_lines = [
+            f"slot {index + 1}: "
+            + " ".join(f"{suit}={probability:.0%}" for suit, probability in values.items())
+            for index, values in enumerate(zones)
+        ]
+        output = expected_line + ("\n" + "\n".join(zone_lines) if zone_lines else "")
+    elif command == "timing":
+        if len(args) != 1:
+            raise ValueError("用法：timing 玩家")
+        seat = _seat(args[0])
+        probability = session.inference.temporal_draw_probabilities.get(seat)
+        output = (
+            "尚无可用的摸牌-弃牌时间关联"
+            if probability is None
+            else f"最近弃牌与上一摸牌同值的后验概率：{probability:.1%}"
+        )
     elif command == "state":
         output = _show_state(session)
     elif command == "undo":
@@ -240,7 +331,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
 
 
 def main() -> None:
-    print("川麻 Solver 0.2。输入 help 查看命令。")
+    print("川麻 Solver 0.3。输入 help 查看命令。")
     session: GameSession | None = None
     while True:
         try:

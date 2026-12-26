@@ -124,3 +124,21 @@ def test_strategy_only_recommends_dingque_tiles():
     assert recommendations
     assert all(tile_suit(item.tile) == "p" for item in recommendations)
     assert all(0 <= item.risk["any_win"] <= 1 for item in recommendations)
+    assert all(item.completion_standard_error >= 0 for item in recommendations)
+
+
+def test_absence_of_peng_softly_downweights_pair_hands():
+    state = GameState.new(parse_tiles("123456m258p34679s"), dealer="self")
+    tile = parse_tile("7s")
+    state.apply({"type": "discard", "player": "self", "tile": tile})
+    model = ParticleFilter(state, size=100, seed=14)
+    with_pair = parse_tiles("77s123m456m258p89s")
+    without_pair = parse_tiles("12s123m456m258p99s")
+    first = Particle({"right": with_pair, "opposite": [], "left": []}, [], 0.5)
+    second = Particle({"right": without_pair, "opposite": [], "left": []}, [], 0.5)
+    first.strategies["right"] = model.strategy_model.initial(with_pair, state, "right")
+    second.strategies["right"] = model.strategy_model.initial(without_pair, state, "right")
+    model.particles = [first, second]
+    model.opponents = ("right",)
+    model._observe_closed_response_window(state)
+    assert first.weight < second.weight
