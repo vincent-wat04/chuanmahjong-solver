@@ -38,11 +38,13 @@ class StrategyPosteriorModel:
         mode_temperature: float = 1.5,
         action_temperature: float = 1.0,
         random_action: float = 0.30,
+        clear_timing_weight: float = 0.0,
     ):
         self.persistence = persistence
         self.mode_temperature = mode_temperature
         self.action_temperature = action_temperature
         self.random_action = random_action
+        self.clear_timing_weight = clear_timing_weight
 
     def initial(self, hand: list[int], state: GameState, seat: str) -> dict[str, float]:
         return self._softmax(self.route_values(hand, state, seat), self.mode_temperature)
@@ -206,7 +208,7 @@ class StrategyPosteriorModel:
                 0.0,
                 1.0 - player.cleared_dingque_event / max(12.0, state.player_count * 8.0),
             )
-            values["fast"] += 0.75 * early_clear
+            values["fast"] += self.clear_timing_weight * early_clear
             values["flexible"] += 0.25 * early_clear
         public_by_suit = {
             suit: sum(
