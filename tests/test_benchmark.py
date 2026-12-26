@@ -2,6 +2,7 @@ from chuanmahjong.simulation.benchmark import (
     paired_bootstrap_interval,
     run_benchmark,
     run_hybrid_benchmark,
+    run_position_decision_benchmark,
 )
 
 
@@ -45,3 +46,15 @@ def test_hybrid_benchmark_compares_three_policies():
     assert isinstance(report.hybrid_average_score, float)
     assert report.hybrid_ci[0] <= report.hybrid_minus_efficiency <= report.hybrid_ci[1]
     assert 0 <= report.hybrid_override_rate <= 1
+
+
+def test_position_decision_benchmark_is_paired():
+    report = run_position_decision_benchmark(
+        games=1,
+        particles=100,
+        rollouts=2,
+        seed=970,
+    )
+    assert report.games == 1
+    assert report.paired_score_ci[0] <= report.paired_score_difference <= report.paired_score_ci[1]
+    assert 0 <= report.with_position_override_rate <= 1

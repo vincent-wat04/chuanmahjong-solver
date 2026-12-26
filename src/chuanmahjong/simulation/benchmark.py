@@ -321,6 +321,93 @@ def run_hybrid_benchmark(
         hybrid_override_rate=hybrid_overrides / hybrid_decisions if hybrid_decisions else 0.0,
     )
 
+
+@dataclass(frozen=True)
+class PositionDecisionReport:
+    games: int
+    with_position_average_score: float
+    without_position_average_score: float
+    paired_score_difference: float
+    paired_score_ci: tuple[float, float]
+    with_position_win_rate: float
+    without_position_win_rate: float
+    with_position_deal_ins: float
+    without_position_deal_ins: float
+    with_position_override_rate: float
+    without_position_override_rate: float
+
+
+def run_position_decision_benchmark(
+    *,
+    games: int = 20,
+    particles: int = 100,
+    rollouts: int = 8,
+    seed: int = 20_000,
+) -> PositionDecisionReport:
+    with_results = []
+    without_results = []
+    with_decisions = with_overrides = 0
+    without_decisions = without_overrides = 0
+    for index in range(games):
+        game_seed = seed + index
+        with_agent = HybridSolverAgent(
+            seed=game_seed + 40,
+            particles=particles,
+            max_particles=particles * 3,
+            rollouts=rollouts,
+            horizon=4,
+            opponent_action_limit=4,
+            use_position_information=True,
+        )
+        without_agent = HybridSolverAgent(
+            seed=game_seed + 40,
+            particles=particles,
+            max_particles=particles * 3,
+            rollouts=rollouts,
+            horizon=4,
+            opponent_action_limit=4,
+            use_position_information=False,
+        )
+        with_results.append(
+            GameSimulator(
+                {"self": with_agent, **_opponents(game_seed + 50)},
+                player_count=3,
+                seed=game_seed,
+            ).play()
+        )
+        without_results.append(
+            GameSimulator(
+                {"self": without_agent, **_opponents(game_seed + 50)},
+                player_count=3,
+                seed=game_seed,
+            ).play()
+        )
+        with_decisions += with_agent.decisions
+        with_overrides += with_agent.overrides
+        without_decisions += without_agent.decisions
+        without_overrides += without_agent.overrides
+
+    with_scores = [dict(result.net_scores)["self"] for result in with_results]
+    without_scores = [dict(result.net_scores)["self"] for result in without_results]
+    differences = [left - right for left, right in zip(with_scores, without_scores)]
+
+    def mean(values):
+        return sum(values) / len(values)
+
+    return PositionDecisionReport(
+        games=games,
+        with_position_average_score=mean(with_scores),
+        without_position_average_score=mean(without_scores),
+        paired_score_difference=mean(differences),
+        paired_score_ci=paired_bootstrap_interval(differences, seed=seed + 3_000_000),
+        with_position_win_rate=mean([float("self" in result.winners) for result in with_results]),
+        without_position_win_rate=mean([float("self" in result.winners) for result in without_results]),
+        with_position_deal_ins=mean([dict(result.deal_ins).get("self", 0) for result in with_results]),
+        without_position_deal_ins=mean([dict(result.deal_ins).get("self", 0) for result in without_results]),
+        with_position_override_rate=with_overrides / with_decisions if with_decisions else 0.0,
+        without_position_override_rate=without_overrides / without_decisions if without_decisions else 0.0,
+    )
+
 def paired_bootstrap_interval(
     differences: list[float],
     *,

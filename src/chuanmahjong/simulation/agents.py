@@ -352,6 +352,7 @@ class BayesianSolverAgent(EfficiencyAgent):
         rollouts: int = 12,
         horizon: int = 5,
         opponent_action_limit: int = 4,
+        use_position_information: bool = True,
     ):
         super().__init__(seed=seed)
         self.particles = particles
@@ -359,6 +360,7 @@ class BayesianSolverAgent(EfficiencyAgent):
         self.rollouts = rollouts
         self.horizon = horizon
         self.opponent_action_limit = opponent_action_limit
+        self.use_position_information = use_position_information
         self.session: GameSession | None = None
 
     def start_game(
@@ -383,7 +385,11 @@ class BayesianSolverAgent(EfficiencyAgent):
     def observe_event(self, event: dict) -> None:
         if self.session is None:
             raise RuntimeError("Agent 尚未初始化对局")
-        self.session.record(event)
+        observed = dict(event)
+        if not self.use_position_information:
+            observed.pop("insert", None)
+            observed.pop("slot", None)
+        self.session.record(observed)
 
     def choose_discard(self, view: AgentView) -> int:
         if self.session is None:
@@ -429,6 +435,7 @@ class HybridSolverAgent(BayesianSolverAgent):
         opponent_action_limit: int = 4,
         confidence_z: float = 1.64,
         downside_weight: float = 0.25,
+        use_position_information: bool = True,
     ):
         super().__init__(
             seed=seed,
@@ -437,6 +444,7 @@ class HybridSolverAgent(BayesianSolverAgent):
             rollouts=rollouts,
             horizon=horizon,
             opponent_action_limit=opponent_action_limit,
+            use_position_information=use_position_information,
         )
         self.confidence_z = confidence_z
         self.downside_weight = downside_weight
