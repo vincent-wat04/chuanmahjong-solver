@@ -60,3 +60,10 @@ def test_open_hand_win():
     concealed = parse_tiles("123m456m789p11s")
     assert len(concealed) == 11
     assert is_win(concealed, open_melds=1)
+
+
+def test_reported_open_gang_hand_is_a_win():
+    concealed = parse_tiles("789m45566788s")
+    assert len(concealed) == 11
+    assert shanten(concealed, open_melds=1) == -1
+    assert is_win(concealed, open_melds=1, dingque="p")

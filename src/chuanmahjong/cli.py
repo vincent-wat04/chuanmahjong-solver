@@ -6,7 +6,9 @@ import shlex
 import sys
 from pathlib import Path
 
+from .hand import is_win
 from .rollout import AdaptiveRolloutBudget
+from .scoring import recognize_patterns
 from .session import GameSession
 from .strategy import StrategyEngine, format_recommendations
 from .tiles import SUIT_NAMES, format_tile, format_tiles, parse_tile, parse_tiles
@@ -80,9 +82,15 @@ def _show_state(session: GameSession) -> str:
         dingque = SUIT_NAMES.get(player.dingque, "未定")
         melds = " ".join(f"{meld.kind}:{format_tile(meld.tile)}" for meld in player.melds) or "无"
         discards = " ".join(format_tile(item.tile) for item in player.discards) or "无"
+        if player.won:
+            status = "已胡"
+        elif player.active:
+            status = "在局"
+        else:
+            status = "结束未胡"
         lines.append(
             f"{seat:8} 暗牌={player.concealed_count:2} 缺={dingque} "
-            f"副露=[{melds}] 弃牌=[{discards}] {'在局' if player.active else '退出'}"
+            f"副露=[{melds}] 弃牌=[{discards}] {status}"
         )
     diagnostics = session.inference.last_diagnostics
     lines.append(
@@ -94,6 +102,28 @@ def _show_state(session: GameSession) -> str:
         f"{'已重采样' if diagnostics.resampled else '未重采样'}"
     )
     return "\n".join(lines)
+
+
+def _winning_hand_message(session: GameSession) -> str | None:
+    player = session.state.own
+    hand = player.hand or []
+    if not is_win(hand, player.open_meld_count, player.dingque):
+        return None
+    meld_tiles = [meld.tile for meld in player.melds for _ in range(meld.size)]
+    patterns = recognize_patterns(
+        hand,
+        meld_tiles,
+        open_melds=player.open_meld_count,
+        dingque=player.dingque,
+    )
+    pattern_text = "、".join(patterns.patterns)
+    if patterns.roots:
+        pattern_text += f"，根={patterns.roots}"
+    return (
+        "当前手牌已经构成合法胡牌。\n"
+        f"牌型：{pattern_text}\n"
+        "建议：输入 `hu self`，不要再弃牌。"
+    )
 
 
 def run_command(session: GameSession | None, line: str) -> tuple[GameSession | None, str, bool]:
@@ -204,7 +234,7 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         if len(args) == 2:
             event["tile"] = parse_tile(args[1])
         session.record(event)
-        output = "已记录胡牌。"
+        output = "已记录胡牌。\n" + _show_state(session)
     elif command == "pass":
         if len(args) != 2 or args[1].lower() != "hu":
             raise ValueError("用法：pass 玩家 hu")
@@ -212,6 +242,9 @@ def run_command(session: GameSession | None, line: str) -> tuple[GameSession | N
         session.record(event)
         output = "已记录过胡，并按大牌升级潜力更新对手手牌权重。"
     elif command == "ask":
+        winning_message = _winning_hand_message(session)
+        if winning_message is not None:
+            return session, winning_message, False
         _, options = _options(args)
         engine = StrategyEngine(session.inference)
         horizon = int(options.get("horizon", "8"))
